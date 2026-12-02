@@ -114,6 +114,14 @@ Other items: _(add fixes and ideas here)_
 
 ## Shipped
 
+### 1.14.2 — Sync-stopped alert (2026-12-02)
+- **POS:** amber "Not synced with the cloud since …" banner when the register hasn't reached the cloud for an hour
+  (no internet, or signed in offline), with the count of changes saved only on this PC and a Sign in button.
+- **Registers** send a heartbeat every 10 minutes (`tenants.current_version` → cloud stamps `tenants.synced_at`); no
+  cloud migration.
+- **Live Monitor** warns when no register synced for 12 hours; **Super Admin** shows "Last sync" per business (red after
+  24 hours). Prompted by a register that silently stopped syncing for two weeks before its hardware failed.
+
 ### 1.14.1 — Bulk stock update (2026-11-27)
 - **Stock / Products:** "Bulk stock update" sets many products to one quantity at once — all out-of-stock items
   (0 or less), negative stock only, or the selected rows — with a reason and a before/after preview. Default 0 clears
