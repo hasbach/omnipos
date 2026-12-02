@@ -2,6 +2,7 @@ import { callRpc } from './cloudCall.js';
 import { db } from './db.js';
 import { getActiveSession } from './session.js';
 import { recomputeAllBalances } from './balance.js';
+import { maybeHeartbeat } from './syncHealth.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 // Offline-first sync, scoped to the ONE tenant currently logged in (see server/session.ts).
@@ -350,7 +351,7 @@ const PULL_TABLES = [
 ];
 
 // Should the active tenant sync at all? Seed/super-admin accounts have no cloud business data.
-function syncableTenant(email: string): boolean {
+export function syncableTenant(email: string): boolean {
   return !['hasbach', 'demo@example.com', 'admin@example.com'].includes(email);
 }
 
@@ -1118,6 +1119,9 @@ export function startSyncEngine(options: { onPulled?: (event: Pulled) => void } 
     } catch (err) {
       console.error('[SYNC] Critical engine error:', err);
     }
+    // "Still connected" heartbeat (server/syncHealth.ts): throttled to one tiny update per 10 minutes.
+    const session = getActiveSession();
+    if (!syncPaused && session && syncableTenant(session.email)) await maybeHeartbeat(session);
   }, SYNC_INTERVAL_MS);
   timer.unref?.();
   return timer;

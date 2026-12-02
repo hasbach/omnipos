@@ -11,7 +11,7 @@ import type { Language } from './i18n';
 
 // Columns only — deliberately excludes `password` (the bcrypt hash) so it's never
 // transmitted to the browser at all, let alone stored anywhere client-side.
-const TENANT_COLUMNS = 'global_id, local_id, name, email, local_license_type, local_license_expiry, online_license_type, online_license_expiry, current_version, available_version, scheduled_update_at, created_at, updated_at';
+const TENANT_COLUMNS = 'global_id, local_id, name, email, local_license_type, local_license_expiry, online_license_type, online_license_expiry, current_version, available_version, scheduled_update_at, created_at, updated_at, synced_at';
 
 // 'hasbach' is the app-wide identity string for the super-admin tenant (checked throughout
 // the codebase as tenant.email === 'hasbach'), but it isn't a valid email address, so Supabase

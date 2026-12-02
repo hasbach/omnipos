@@ -1,18 +1,19 @@
 import React from 'react';
-import { CloudOff } from 'lucide-react';
+import { CloudOff, WifiOff } from 'lucide-react';
 import { useI18n } from '../intl/index';
+import { formatDateTime } from '../lib/format';
 
-interface SyncStatus {
-  state: 'ok' | 'offline' | 'auth_expired' | 'not_signed_in';
-  email?: string;
-  pendingCounts?: Record<string, number>;
-}
+import { syncBannerKind, type SyncStatus } from '../lib/syncBanner';
 
 // Red banner shown while the cloud session is dead (refresh token rejected). Without it, sync
 // silently stops for days. "Sign in" opens a small password prompt that re-authenticates the
 // CURRENT business only (POST /api/auth/cloud-reconnect); local data is never touched.
+//
+// Amber "not synced since <time>" banner (2026-12-02): shown when the register has not reached the
+// cloud for SYNC_STALE_MS — no internet, or signed in offline so sync never started. Sales made then
+// exist only on this PC; if the PC dies they are gone, so the owner must know.
 export default function CloudSyncBanner() {
-  const { t, dir } = useI18n();
+  const { t, dir, lang } = useI18n();
   const [status, setStatus] = React.useState<SyncStatus | null>(null);
   const [open, setOpen] = React.useState(false);
   const [password, setPassword] = React.useState('');
@@ -32,7 +33,8 @@ export default function CloudSyncBanner() {
     return () => clearInterval(id);
   }, [load]);
 
-  if (status?.state !== 'auth_expired') return null;
+  const kind = syncBannerKind(status);
+  if (kind === 'none' || !status) return null;
   const pending = Object.values(status.pendingCounts || {}).reduce((a, b) => a + b, 0);
 
   const submit = async (e: React.FormEvent) => {
@@ -58,24 +60,55 @@ export default function CloudSyncBanner() {
     }
   };
 
+  const showSignIn = kind === 'auth_expired' || status.state === 'not_signed_in';
+
   return (
     <>
-      <div dir={dir} role="alert" className="flex items-center gap-3 bg-red-600 text-white px-4 py-2 text-sm font-medium">
-        <CloudOff size={16} className="shrink-0" />
-        <span className="flex-1 min-w-0">
-          {t('cloudsync_stopped', 'Cloud sync stopped — sign in again to resume')}
-          {pending > 0 && (
-            <span className="opacity-90 font-normal"> · {t('cloudsync_pending', '{n} change(s) are waiting to upload. Nothing is lost.').replace('{n}', String(pending))}</span>
+      {kind === 'auth_expired' ? (
+        <div dir={dir} role="alert" className="flex items-center gap-3 bg-red-600 text-white px-4 py-2 text-sm font-medium">
+          <CloudOff size={16} className="shrink-0" />
+          <span className="flex-1 min-w-0">
+            {t('cloudsync_stopped', 'Cloud sync stopped — sign in again to resume')}
+            {pending > 0 && (
+              <span className="opacity-90 font-normal"> · {t('cloudsync_pending', '{n} change(s) are waiting to upload. Nothing is lost.').replace('{n}', String(pending))}</span>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => { setOpen(true); setError(''); }}
+            className="shrink-0 rounded bg-white/20 hover:bg-white/30 px-3 py-1 font-semibold"
+          >
+            {t('cloudsync_sign_in', 'Sign in')}
+          </button>
+        </div>
+      ) : (
+        <div dir={dir} role="alert" data-testid="sync-stale-banner" className="flex items-center gap-3 bg-amber-500 text-black px-4 py-2 text-sm font-medium">
+          <WifiOff size={16} className="shrink-0" />
+          <span className="flex-1 min-w-0">
+            {status.lastCloudOkAt
+              ? t('cloudsync_stale_since', 'Not synced with the cloud since {time}').replace('{time}', formatDateTime(status.lastCloudOkAt, lang))
+              : t('cloudsync_stale_never', 'This PC is not syncing with the cloud')}
+            <span className="font-normal">
+              {' · '}
+              {status.state === 'not_signed_in'
+                ? t('cloudsync_stale_signin_hint', 'Sign in to resume syncing.')
+                : t('cloudsync_stale_offline_hint', "Check this PC's internet connection.")}
+              {pending > 0 && (
+                <> {t('cloudsync_pending_local', '{n} change(s) are saved only on this PC until it syncs.').replace('{n}', String(pending))}</>
+              )}
+            </span>
+          </span>
+          {showSignIn && (
+            <button
+              type="button"
+              onClick={() => { setOpen(true); setError(''); }}
+              className="shrink-0 rounded bg-black/10 hover:bg-black/20 px-3 py-1 font-semibold"
+            >
+              {t('cloudsync_sign_in', 'Sign in')}
+            </button>
           )}
-        </span>
-        <button
-          type="button"
-          onClick={() => { setOpen(true); setError(''); }}
-          className="shrink-0 rounded bg-white/20 hover:bg-white/30 px-3 py-1 font-semibold"
-        >
-          {t('cloudsync_sign_in', 'Sign in')}
-        </button>
-      </div>
+        </div>
+      )}
 
       {open && (
         <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/50 p-6" dir={dir}>

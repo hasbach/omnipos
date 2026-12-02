@@ -1031,7 +1031,7 @@ try { db.exec("ALTER TABLE or_owner_draws ADD COLUMN core_cash_global_id TEXT;")
 // Local-only tables are never synced, so they get no sync columns or triggers (adding created_at
 // to them failed with "non-constant default" at every start). sync_tombstones' global_id is the
 // TOMBSTONED row's id, not its own.
-const localOnlyTables = new Set(['sync_tombstones', '_migrations', 'cloud_session', 'sync_cursor', 'or_sku_metrics', 'or_pipeline_runs']);
+const localOnlyTables = new Set(['sync_tombstones', '_migrations', 'cloud_session', 'sync_cursor', 'sync_health', 'or_sku_metrics', 'or_pipeline_runs']);
 const allTables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
 for (const table of allTables) {
   if (localOnlyTables.has(table.name)) continue;

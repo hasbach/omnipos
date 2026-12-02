@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Zap, Globe } from 'lucide-react';
+import { Zap, Globe, WifiOff } from 'lucide-react';
+import { registerSync, MONITOR_STALE_MS } from '../lib/registerHealth';
 import { motion, AnimatePresence } from 'motion/react';
 import { supabase } from '../lib/supabase';
 import { Tenant } from '../types';
@@ -29,10 +30,18 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
     activeUsers: new Set<string>(),
   });
 
+  // Register heartbeat (src/lib/registerHealth.ts): warn when the figures below may be stale because
+  // no register has reached the cloud for a while.
+  const [heartbeat, setHeartbeat] = useState<{ synced_at?: string | null; current_version?: string | null }>({
+    synced_at: tenant.synced_at, current_version: tenant.current_version,
+  });
+
   useEffect(() => {
     let lastFetchAt = 0;
     const fetchTodayData = async () => {
       lastFetchAt = Date.now();
+      supabase.from('tenants').select('synced_at, current_version').eq('global_id', tenant.global_id).single()
+        .then(({ data }) => { if (data) setHeartbeat(data as any); }, () => {});
       const today = new Date();
       today.setHours(0, 0, 0, 0);
       
@@ -105,6 +114,8 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
           stakeholder_name: stakeholder?.name
         };
 
+        // A sale just arrived from a register, so it is syncing right now.
+        setHeartbeat(prev => ({ ...prev, synced_at: new Date().toISOString() }));
         setActivities(prev => [formattedTx, ...prev].slice(0, 50));
         setStats(prev => ({
           todayTotal: prev.todayTotal + newTx.total_amount,
@@ -136,8 +147,16 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
     );
   }
 
+  const regSync = registerSync(heartbeat, MONITOR_STALE_MS);
+
   return (
     <div className="space-y-5 sm:space-y-8 max-w-7xl mx-auto">
+      {regSync.kind === 'stale' && (
+        <div role="alert" data-testid="register-stale" className="flex items-start gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 p-4 text-sm font-medium">
+          <WifiOff size={18} className="shrink-0 mt-0.5" />
+          <span>{t('web_register_stale', 'The register has not synced since {time}. Figures here may be out of date — check the register PC and its internet connection.').replace('{time}', formatDateTime(regSync.lastAt, lang))}</span>
+        </div>
+      )}
       {/* Real-time Stats */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-6">
         <div className="p-5 sm:p-8 bg-app-surface border border-app-border rounded-2xl sm:rounded-3xl shadow-sm min-w-0">

@@ -9,11 +9,13 @@ import {
   Globe,
   Monitor,
   Zap,
+  WifiOff,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { supabase } from '../lib/supabase';
 import { useI18n } from '../intl/index';
-import { formatDate } from '../lib/format';
+import { formatDate, formatDateTime } from '../lib/format';
+import { registerSync, ADMIN_STALE_MS } from '../lib/registerHealth';
 
 // Web counterpart to src/components/SuperAdminDashboard.tsx (desktop). That version reads/
 // writes a local SQLite database via local Express endpoints, which only ever reflects
@@ -37,6 +39,29 @@ interface AdminTenant {
   or_license_type?: 'none' | 'monthly' | 'year' | 'lifetime';
   or_license_expiry?: string;
   created_at?: string;
+  synced_at?: string | null;
+  current_version?: string | null;
+}
+
+// "Last sync" from the register heartbeat (src/lib/registerHealth.ts); red when no register of this
+// business reached the cloud for ADMIN_STALE_MS.
+function SyncLine({ tenant }: { tenant: AdminTenant }) {
+  const { t, lang } = useI18n();
+  const s = registerSync(tenant, ADMIN_STALE_MS);
+  if (s.kind === 'unknown') {
+    return (
+      <p className="text-[10px] opacity-40 mt-1">
+        {t('sa_last_sync_unknown', 'Last sync: unknown (register on v{version})').replace('{version}', tenant.current_version || '?')}
+      </p>
+    );
+  }
+  return (
+    <p className={`text-[10px] mt-1 flex items-center gap-1.5 ${s.kind === 'stale' ? 'text-red-500 font-bold' : 'opacity-60'}`}>
+      {s.kind === 'stale' && <WifiOff size={12} />}
+      {t('sa_last_sync', 'Last sync: {time}').replace('{time}', formatDateTime(s.lastAt, lang))}
+      {s.kind === 'stale' && <span className="uppercase">· {t('sa_sync_stale', 'Not syncing')}</span>}
+    </p>
+  );
 }
 
 export default function SuperAdminWeb() {
@@ -52,7 +77,7 @@ export default function SuperAdminWeb() {
     try {
       const { data, error } = await supabase
         .from('tenants')
-        .select('global_id, name, email, local_license_type, local_license_expiry, online_license_type, online_license_expiry, or_license_type, or_license_expiry, created_at')
+        .select('global_id, name, email, local_license_type, local_license_expiry, online_license_type, online_license_expiry, or_license_type, or_license_expiry, created_at, synced_at, current_version')
         .order('created_at', { ascending: false });
 
       if (!error && data) setTenants(data as AdminTenant[]);
@@ -143,6 +168,7 @@ export default function SuperAdminWeb() {
                 <div>
                   <h3 className="font-black uppercase text-lg">{tenant.name}</h3>
                   <p className="text-xs opacity-50 font-mono">{tenant.email}</p>
+                  <SyncLine tenant={tenant} />
                 </div>
               </div>
 

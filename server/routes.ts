@@ -10,7 +10,8 @@ import { renderStatementHtml } from "./statementHtml.js";
 import { recomputeStakeholderBalance, adjustStakeholderBaseline, stakeholderTxEffect, transactionBalanceEffect, writeBalanceLog } from "./balance.js";
 import bcrypt from "bcryptjs";
 import { anonSupabase } from "./supabase.js";
-import { forceInitialSync, forcePushToCloud, getSyncTimes, countPendingPush, getRequestCounts, notifyLocalChange, deleteProductLocally, addTombstones, markTombstonesPurged } from "./sync.js";
+import { forceInitialSync, forcePushToCloud, getSyncTimes, countPendingPush, getRequestCounts, notifyLocalChange, deleteProductLocally, addTombstones, markTombstonesPurged, syncableTenant } from "./sync.js";
+import { getLastCloudOk, recordCloudOk } from "./syncHealth.js";
 import {
   setActiveSession,
   getActiveSession,
@@ -326,6 +327,7 @@ async function establishLogin(
 
     // Register the authenticated session so sync + admin endpoints can act as this tenant.
     await setActiveSession(localId, cloudTenant.global_id, cloudTenant.email, cloudSession);
+    recordCloudOk(localId);
     req.session.tenantId = localId;
     delete req.session.locked; // a fresh business sign-in starts unlocked (the POS lock screen follows)
     req.session.tenantName = cloudTenant.name;
@@ -516,6 +518,10 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     res.json({
       state,
       email: tenant.email,
+      // false for accounts that never sync (super admin, demo seeds): the POS shows no sync warnings.
+      cloudSync: syncableTenant(tenant.email),
+      // Last confirmed contact with the cloud, persisted across restarts (server/syncHealth.ts).
+      lastCloudOkAt: getLastCloudOk(tenantId),
       lastPushAt: times.lastPushAt,
       lastPullAt: times.lastPullAt,
       pendingCounts: countPendingPush(tenantId),
@@ -561,6 +567,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     } catch {
       return res.status(503).json({ error: "Could not start the cloud session. Please try again." });
     }
+    recordCloudOk(tenantId);
     const s = getActiveSession();
     req.session.sbRefresh = s ? s.refreshToken : data.session.refresh_token;
     req.session.sbGlobalId = tenant.global_id;
