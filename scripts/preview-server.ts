@@ -125,6 +125,13 @@ const onlineStoreGid = (db.prepare("SELECT global_id FROM stores WHERE id = ?").
     at: minutesAgo(3000), expires: minutesAgo(1560), closedAt: minutesAgo(2990) }, [[4, 2, null, null]]);
 }
 
+// There is no cloud here, so the "not synced since" banner (server/syncHealth.ts) would always show.
+// Mark the demo tenant as synced. PREVIEW_SYNC_STALE=1 shows the banner instead, for UI review.
+{
+  const { recordCloudOk } = await import("../server/syncHealth.js");
+  recordCloudOk(tenantId, process.env.PREVIEW_SYNC_STALE ? Date.parse("2026-11-18T18:32:00Z") : Date.parse("2099-01-01T00:00:00Z"));
+}
+
 const app = express();
 // See server.ts: the import wizard needs a bigger body limit than the global default, mounted
 // route-scoped and before the global parser (which no-ops once req._body is already set).

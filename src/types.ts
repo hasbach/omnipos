@@ -200,6 +200,8 @@ export interface Tenant {
   global_id?: string;
   available_version: string;
   scheduled_update_at?: string;
+  /** Cloud only: last time the tenants row was written (a register heartbeat, see src/lib/registerHealth.ts). */
+  synced_at?: string | null;
 }
 
 export interface StoreConnection {
