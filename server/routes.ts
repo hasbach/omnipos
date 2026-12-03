@@ -924,10 +924,12 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       `).run(tenantId, userId, today, openBal, sales, refunds, purchases, cashIn, cashOut, expectedCash, actual_cash, difference, notes || '');
 
       logAction(tenantId, userId, 'Cashier Cash Out', `Expected: ${expectedCash.toFixed(2)}, Actual: ${actual_cash.toFixed(2)}, Diff: ${difference.toFixed(2)}`);
-      res.json({ 
-        success: true, 
-        shift: { 
-          date: today, user_id: userId, opening_balance: openBal,
+      // The printed CASH OUT receipt names the cashier, like the shifts list (which joins users).
+      const userName = (db.prepare('SELECT name FROM users WHERE id = ? AND tenant_id = ?').get(userId, tenantId) as any)?.name ?? null;
+      res.json({
+        success: true,
+        shift: {
+          date: today, user_id: userId, user_name: userName, opening_balance: openBal,
           cash_sales: sales, cash_refunds: refunds, cash_purchases: purchases,
           cash_in: cashIn, cash_out: cashOut,
           expected_cash: expectedCash, actual_cash, difference, notes 
