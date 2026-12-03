@@ -34,6 +34,7 @@ import { usePermissions } from '../lib/usePermissions';
 import { DenominationCounter } from './finance/DenominationCounter';
 import { SettlementDetailDrawer } from './settlement/SettlementDetailDrawer';
 import { printXReport as printXReportDoc } from './settlement/printXReport';
+import { shiftToReport } from './settlement/shiftReport';
 import { printSettlementReport } from './settlement/printSettlementReport';
 import type { SettlementDetail } from './settlement/types';
 import type { PrintResult } from './settlement/printReport';
@@ -289,7 +290,7 @@ export default function Settlement() {
         confirmLabel: t('fin_print', 'Print'),
         cancelLabel: t('fin_close', 'Close'),
       });
-      if (printIt) printXReport(data.shift, t('fin_xr_cash_out', 'CASH OUT'));
+      if (printIt) printXReport(shiftToReport(data.shift), t('fin_xr_cash_out', 'CASH OUT'));
     } catch (err: any) {
       toast.error(translateServerError(err, t) || String(err));
     } finally {
@@ -428,7 +429,7 @@ export default function Settlement() {
       key: 'action',
       header: t('fin_action', 'Action'),
       render: (r) => (
-        <Button variant="ghost" size="sm" onClick={() => printXReport(r, 'CASH OUT')}>
+        <Button variant="ghost" size="sm" onClick={() => printXReport(shiftToReport(r), t('fin_xr_cash_out', 'CASH OUT'))}>
           <Printer size={14} />
         </Button>
       ),

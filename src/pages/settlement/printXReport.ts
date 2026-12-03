@@ -47,6 +47,7 @@ export function printXReport(report: any, opts: PrintXReportOptions): Promise<Pr
     { kind: 'center', text: title, bold: true },
     { kind: 'center', text: `${t('fin_xr_date', 'Date')}: ${formatDate(report.date, lang)}` },
     { kind: 'center', text: `${t('fin_xr_time', 'Time')}: ${timeStr}` },
+    ...(report.cashier ? [{ kind: 'center' as const, text: `${t('fin_stl_cashier', 'Cashier')}: ${report.cashier}` }] : []),
     { kind: 'hr' },
     { kind: 'kv', label: t('fin_xr_opening_bal', 'Opening Bal:'), value: `$${(report.opening_balance || 0).toFixed(2)}` },
     { kind: 'kv', label: t('fin_xr_cash_sales', 'Cash Sales:'), value: `+$${(report.total_sales || 0).toFixed(2)}` },
@@ -98,7 +99,7 @@ export function printXReport(report: any, opts: PrintXReportOptions): Promise<Pr
           <h1>${esc(title)}</h1>
           <div class="meta">
             ${t('fin_xr_date', 'Date')}: ${esc(formatDate(report.date, lang))}<br>
-            ${t('fin_xr_time', 'Time')}: ${esc(timeStr)}
+            ${t('fin_xr_time', 'Time')}: ${esc(timeStr)}${report.cashier ? `<br>${t('fin_stl_cashier', 'Cashier')}: ${esc(report.cashier)}` : ''}
           </div>
           <div class="row"><span>${t('fin_xr_opening_bal', 'Opening Bal:')}</span> <span>$${(report.opening_balance || 0).toFixed(2)}</span></div>
           <div class="row"><span>${t('fin_xr_cash_sales', 'Cash Sales:')}</span> <span>+$${(report.total_sales || 0).toFixed(2)}</span></div>
