@@ -114,6 +114,12 @@ Other items: _(add fixes and ideas here)_
 
 ## Shipped
 
+### 1.14.3 — Cash Out receipt fix (2026-12-04)
+- **Cash Out receipt:** the printed CASH OUT slip showed only the opening balance and $0.00 on every other line; it now
+  prints cash sales, purchases, manual in/out, expected, actual and difference, both right after Cash Out and when
+  reprinting a shift. Existing shifts reprint correctly.
+- The receipt now names the cashier ("Cashier: <name>") under the time.
+
 ### 1.14.2 — Sync-stopped alert (2026-12-02)
 - **POS:** amber "Not synced with the cloud since …" banner when the register hasn't reached the cloud for an hour
   (no internet, or signed in offline), with the count of changes saved only on this PC and a Sign in button.
