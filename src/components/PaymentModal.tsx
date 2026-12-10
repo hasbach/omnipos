@@ -1,7 +1,7 @@
 import React from 'react';
 import { clampMoneyInput } from '../lib/money';
 import { refundBundleGroup, refundBundleQuantities } from '../lib/bundles';
-import { searchProducts, MAX_SUGGESTIONS } from '../lib/productSearch';
+import { useProductSuggest } from '../hooks/useProductSuggest';
 import {
   Search, User, CreditCard, Banknote, Package, Plus, Minus, Trash2, ArrowRight,
   Percent, Printer, CheckCircle2, Calendar, X, RotateCcw, RefreshCw, Clock
@@ -39,6 +39,7 @@ export default function PaymentModal() {
     t, lang, barcodeRef, showDebtModal, setShowDebtModal, handleReceiveDebt,
     terminalId, editingCustomerId, closeCustomerModal, handleCreateCustomer, isDarkMode,
   } = pos as any;
+  const suggest = useProductSuggest(sellableProducts || products, barcodeInput, setSuggestions);
   // What is left of the customer's positive balance after the store-credit payments already added to
   // this sale — the button, the cap and the "available" hint must shrink as it's used.
   const creditLeft = Math.max(0, (availableStoreCredit || 0) - (payments || [])
@@ -161,7 +162,7 @@ export default function PaymentModal() {
                     onChange={(e) => {
                       const val = e.target.value;
                       setBarcodeInput(val);
-                      setSuggestions(searchProducts(sellableProducts || products, val, MAX_SUGGESTIONS));
+                      suggest.onQueryChange(val);
                     }}
                   />
                 </form>
