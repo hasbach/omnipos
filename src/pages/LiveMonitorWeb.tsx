@@ -6,20 +6,10 @@ import { supabase } from '../lib/supabase';
 import { Tenant } from '../types';
 import { useI18n } from '../intl/index';
 import { formatMoney, formatDateTime, partyDisplayName } from '../lib/format';
+import { normalizeCloudTimestamp, localMidnight, computeMonitorStats, monitorUserKey, MonitorStatRow } from '../lib/liveMonitorStats';
 
-// Normalize a timestamp coming from Supabase/Postgres into a value `new Date()` parses as UTC.
-// PostgREST returns timestamptz as e.g. "2026-07-13T07:00:00+00:00" (offset, no "Z"), while the
-// realtime payload can be the raw "2026-07-13 07:00:00" (space, no timezone at all). Blindly
-// appending "Z" to the first form produced "...+00:00Z" — an Invalid Date — which silently
-// dropped every row from the "today" filter and showed Sales Today as $0.
-function normalizeCloudTimestamp(raw: string | null | undefined): string {
-  if (!raw) return raw as string;
-  const s = String(raw);
-  // Already carries timezone info ("Z" or a numeric offset like +00:00 / -05:00): keep as-is.
-  if (s.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(s)) return s.replace(' ', 'T');
-  // No timezone: the value is stored as UTC, so mark it as such.
-  return `${s.replace(' ', 'T')}Z`;
-}
+// Today's stats rows are read in pages of this size (PostgREST caps a single response at 1000 rows).
+const STATS_PAGE_SIZE = 1000;
 
 export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
   const { t, lang } = useI18n();
@@ -42,9 +32,9 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
       lastFetchAt = Date.now();
       supabase.from('tenants').select('synced_at, current_version').eq('global_id', tenant.global_id).single()
         .then(({ data }) => { if (data) setHeartbeat(data as any); }, () => {});
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      
+      const today = localMidnight();
+
+      // Feed: only the 50 rows on screen, with the names embedded.
       const { data, error } = await supabase
         .from('transactions')
         .select(`
@@ -54,7 +44,7 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
         `)
         .eq('tenant_id', tenant.global_id)
         .order('created_at', { ascending: false })
-        .limit(1000);
+        .limit(50);
 
       if (error) {
         console.error('Error fetching data:', error);
@@ -68,18 +58,27 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
           user_name: tx.users?.name || t('web_unknown_user', 'Unknown'),
           stakeholder_name: tx.stakeholders?.name
         }));
-        setActivities(formatted.slice(0, 50));
-
-        // Filter for "Today's Stats"
-        const todaysTransactions = formatted.filter((t: any) => new Date(t.created_at) >= today);
-        const total = todaysTransactions.reduce((acc: number, t: any) => acc + t.total_amount, 0);
-        const users = new Set(todaysTransactions.map((t: any) => t.user_name));
-        setStats({
-          todayTotal: total,
-          todayCount: todaysTransactions.length,
-          activeUsers: users as Set<string>
-        });
+        setActivities(formatted);
       }
+
+      // Today's stats: a narrow, embed-free query for today's rows only (no 1000-row cap).
+      const statRows: MonitorStatRow[] = [];
+      for (let from = 0; ; from += STATS_PAGE_SIZE) {
+        const { data: page, error: statsError } = await supabase
+          .from('transactions')
+          .select('total_amount, user_id, created_at')
+          .eq('tenant_id', tenant.global_id)
+          .gte('created_at', today.toISOString())
+          .order('created_at', { ascending: true })
+          .range(from, from + STATS_PAGE_SIZE - 1);
+        if (statsError) {
+          console.error('Error fetching today stats:', statsError);
+          return;
+        }
+        statRows.push(...((page || []) as MonitorStatRow[]));
+        if (!page || page.length < STATS_PAGE_SIZE) break;
+      }
+      setStats(computeMonitorStats(statRows, today));
     };
 
     fetchTodayData();
@@ -120,7 +119,7 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
         setStats(prev => ({
           todayTotal: prev.todayTotal + newTx.total_amount,
           todayCount: prev.todayCount + 1,
-          activeUsers: new Set([...Array.from(prev.activeUsers), formattedTx.user_name])
+          activeUsers: new Set([...Array.from(prev.activeUsers), monitorUserKey(newTx.user_id)])
         }));
       })
       .subscribe();
