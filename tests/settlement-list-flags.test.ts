@@ -160,3 +160,42 @@ test("list flags follow the drawer account: a settled cash payment moved off the
   assert.deepEqual(flags.get(day1.reportId), { changed: false, widened: false });
   assert.deepEqual(flags.get(day2.reportId), { changed: true, widened: false });
 });
+
+// The point of the set-based list is that it stays fast with years of settlements. A join order that
+// rescans the window list per archived row is quadratic: 600 settlements x 40 archived sales took
+// many seconds that way, and tens of milliseconds with the window list driving the loop.
+test("the list stays fast with hundreds of settlements and archived rows", async () => {
+  const t = await seedTenantWithProduct("Scale Flags Co", "scale-flags@example.com");
+  const template = await tradeAndSettle(t, 1);
+  const snapshot = (app.db.prepare("SELECT snapshot_json FROM daily_reports WHERE id = ?").get(template.reportId) as any).snapshot_json;
+  const SETTLEMENTS = 600;
+  const SALES = 40;
+  const insReport = app.db.prepare(`
+    INSERT INTO daily_reports (tenant_id, user_id, date, opening_balance, total_sales, closing_balance, actual_balance, difference, created_at, settled_at, snapshot_json)
+    VALUES (?, ?, ?, 0, 0, 0, 0, 0, ?, ?, ?)
+  `);
+  const insTx = app.db.prepare(`
+    INSERT INTO archived_transactions (tenant_id, type, total_amount, currency, exchange_rate, created_at, settlement_id)
+    VALUES (?, 'sale', 10, 'USD', 1, ?, ?)
+  `);
+  const insPay = app.db.prepare("INSERT INTO archived_payments (transaction_id, amount, method, currency, exchange_rate, created_at) VALUES (?, 10, 'cash', 'USD', 1, ?)");
+  const insCf = app.db.prepare("INSERT INTO archived_cash_flow (tenant_id, type, amount, currency, exchange_rate, reason, created_at, settlement_id) VALUES (?, 'in', 5, 'USD', 1, 'x', ?, ?)");
+  app.db.transaction(() => {
+    const base = Date.parse("2027-01-01T00:00:00Z");
+    for (let i = 0; i < SETTLEMENTS; i++) {
+      const day = new Date(base + i * 86400000).toISOString().slice(0, 10);
+      const at = `${day} 10:00:00`;
+      const closeAt = `${day} 20:00:00`;
+      const reportId = Number(insReport.run(t.tenantId, t.userId, day, closeAt, closeAt, snapshot).lastInsertRowid);
+      for (let j = 0; j < SALES; j++) insPay.run(Number(insTx.run(t.tenantId, at, reportId).lastInsertRowid), at);
+      insCf.run(t.tenantId, at, reportId);
+    }
+  })();
+
+  const started = performance.now();
+  const list = await app.api("GET", "/api/reports/daily", { tenantId: t.tenantId });
+  const elapsed = performance.now() - started;
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.equal(list.body.length, SETTLEMENTS + 1);
+  assert.ok(elapsed < 3000, `GET /api/reports/daily took ${Math.round(elapsed)} ms for ${SETTLEMENTS} settlements`);
+});

@@ -668,6 +668,9 @@ export function listDailyReports(tenantId: number) {
     f[key] = (f[key] || 0) + v;
   };
   if (windows.length) {
+    // CROSS JOIN pins the join order: the window list must drive the loop (one indexed lookup per
+    // settlement via idx_atx_settlement / idx_apay_tx / idx_acf_settlement). Left to itself the planner
+    // drives from archived_transactions by tenant and rescans json_each per row — quadratic.
     const win = `WITH win(id, since_at, until_at) AS (
       SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?)
     )`;
@@ -680,20 +683,20 @@ export function listDailyReports(tenantId: number) {
 
     for (const row of db.prepare(`${win}
       SELECT t.settlement_id as id, t.type as type, IFNULL(SUM(t.total_amount), 0) as total
-      FROM archived_transactions t JOIN win w ON w.id = t.settlement_id
+      FROM win w CROSS JOIN archived_transactions t ON t.settlement_id = w.id
       WHERE t.tenant_id = ? AND t.type IN ('sale', 'refund', 'purchase') GROUP BY t.settlement_id, t.type
     `).all(winJson, tenantId) as any[]) add(row.id, `${typeKey[row.type]}.total`, row.total);
 
     for (const row of db.prepare(`${win}
       SELECT t.settlement_id as id, p.method as method, IFNULL(SUM(p.amount / p.exchange_rate), 0) as v
-      FROM archived_payments p JOIN archived_transactions t ON p.transaction_id = t.id JOIN win w ON w.id = t.settlement_id
+      FROM win w CROSS JOIN archived_transactions t ON t.settlement_id = w.id CROSS JOIN archived_payments p ON p.transaction_id = t.id
       WHERE t.tenant_id = ? AND t.type = 'sale' AND p.created_at <= w.until_at GROUP BY t.settlement_id, p.method
     `).all(winJson, tenantId) as any[]) add(row.id, `sales.by_method.${row.method}`, row.v);
 
     // registerMovements()
     for (const row of db.prepare(`${win}
       SELECT t.settlement_id as id, t.type as type, IFNULL(SUM(p.amount / p.exchange_rate), 0) as total
-      FROM archived_payments p JOIN archived_transactions t ON p.transaction_id = t.id JOIN win w ON w.id = t.settlement_id
+      FROM win w CROSS JOIN archived_transactions t ON t.settlement_id = w.id CROSS JOIN archived_payments p ON p.transaction_id = t.id
       WHERE t.tenant_id = ? AND t.type IN ('sale', 'refund', 'purchase') AND p.method = 'cash'${payAccClause}
         AND p.created_at > w.since_at AND p.created_at <= w.until_at
       GROUP BY t.settlement_id, t.type
@@ -702,7 +705,7 @@ export function listDailyReports(tenantId: number) {
       SELECT c.settlement_id as id,
         IFNULL(SUM(CASE WHEN c.type = 'in' THEN c.amount / c.exchange_rate ELSE 0 END), 0) as total_in,
         IFNULL(SUM(CASE WHEN c.type = 'out' THEN c.amount / c.exchange_rate ELSE 0 END), 0) as total_out
-      FROM archived_cash_flow c JOIN win w ON w.id = c.settlement_id
+      FROM win w CROSS JOIN archived_cash_flow c ON c.settlement_id = w.id
       WHERE c.tenant_id = ?${cfAccClause} AND c.created_at > w.since_at AND c.created_at <= w.until_at
       GROUP BY c.settlement_id
     `).all(winJson, tenantId, ...accParam) as any[]) {
