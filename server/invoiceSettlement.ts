@@ -6,7 +6,7 @@
 // The open statement (server/statement.ts buildOpenStatement) already allocates the party's later
 // payments to the OLDEST debts first; this applies the same allocation to invoice lists, so an invoice
 // is settled once the party's payments have covered it.
-import { buildOpenStatement } from "./statement.js";
+import { openOrderRemainders } from "./statement.js";
 
 const EPS = 0.01;
 
@@ -36,8 +36,8 @@ export function applyLaterPayments<T extends SettlementRow>(tenantId: number, ro
     const paid = Number(row.paid_amount) || 0;
     if (total - paid <= EPS) continue;
     if (!open.has(party)) {
-      const st = buildOpenStatement(tenantId, party);
-      open.set(party, st ? new Map(st.orders.map((o) => [Number(o.id), Number(o.remaining) || 0])) : null);
+      // Same id -> remaining pairs as buildOpenStatement(...).orders, without the printable rows.
+      open.set(party, openOrderRemainders(tenantId, party));
     }
     const remainingById = open.get(party);
     if (!remainingById) continue;
