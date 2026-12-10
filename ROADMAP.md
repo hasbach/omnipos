@@ -114,6 +114,19 @@ Other items: _(add fixes and ideas here)_
 
 ## Shipped
 
+### 1.14.4 — Performance (2026-12-10)
+- **Sync:** indexes on every synced table's `global_id` (no more full-table scans during bulk updates, first pulls or
+  restores); push goes up in 500-row chunks and isolates bad rows instead of retrying thousands one by one; pull only
+  downloads rows that actually changed (less Supabase egress). Fixes a bug where an edit made while a push was in
+  flight was marked synced and never uploaded.
+- **POS:** product search index built once instead of on every keystroke/scan; one deduplicated refresh after a sale,
+  with stock changes patched in place instead of re-downloading the catalog.
+- **Back office:** party statements, the settlement history list and date-filtered reports use far fewer queries;
+  Products/Stock pages keep their rows while refreshing; LBP price review reloads only on relevant changes.
+- **Printing:** the Windows raw-print helper is compiled once instead of on every print job.
+- **Live Monitor:** loads a 50-row feed and a today-only stats query (less egress; busy days no longer undercount).
+- No cloud migration needed. PRs #26–#37.
+
 ### 1.14.3 — Cash Out receipt fix (2026-12-04)
 - **Cash Out receipt:** the printed CASH OUT slip showed only the opening balance and $0.00 on every other line; it now
   prints cash sales, purchases, manual in/out, expected, actual and difference, both right after Cash Out and when
