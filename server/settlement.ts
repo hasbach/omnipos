@@ -608,24 +608,137 @@ export function getSettlementDetail(tenantId: number, reportId: number) {
   };
 }
 
-// GET /api/reports/daily — every existing column plus the effective figures and flags.
+// GET /api/reports/daily — every column except the large snapshot_json, plus the effective figures
+// and the two flags. The flags are computeChanges()' `changed` / `window_widened` (what the detail
+// view shows), but worked out for the whole list in a few set-based queries instead of a full
+// breakdown rebuild per settlement, which grew with every day ever closed. Only the figures
+// computeChanges compares (DIFF_PATHS) are rebuilt, with buildBreakdown's windows and filters —
+// keep the two in step (tests/settlement-list-flags.test.ts checks the list against the detail).
 export function listDailyReports(tenantId: number) {
+  const cols = (db.prepare("PRAGMA table_info(daily_reports)").all() as any[])
+    .map((c) => c.name as string)
+    .filter((n) => n !== "snapshot_json")
+    .map((n) => `r."${n}"`)
+    .join(", ");
+  const snapPaths = ["period_start", "register.opening", ...DIFF_PATHS];
   const reports = db.prepare(`
-    SELECT r.*, u.name as user_name FROM daily_reports r LEFT JOIN users u ON r.user_id = u.id
+    SELECT ${cols}, u.name as user_name,
+      CASE WHEN json_valid(r.snapshot_json) AND json_type(r.snapshot_json) IN ('object', 'array') THEN 1 ELSE 0 END as __snap,
+      ${snapPaths.map((p, i) => `CASE WHEN json_valid(r.snapshot_json) THEN json_extract(r.snapshot_json, '$.${p}') END as __snap${i}`).join(",\n      ")}
+    FROM daily_reports r LEFT JOIN users u ON r.user_id = u.id
     WHERE r.tenant_id = ? ORDER BY r.date DESC, r.id DESC
   `).all(tenantId) as any[];
   const counts = new Map<number, number>(
     (db.prepare("SELECT report_id, COUNT(*) as c FROM settlement_corrections WHERE tenant_id = ? GROUP BY report_id").all(tenantId) as any[])
       .map((r) => [r.report_id, r.c]),
   );
+
+  // settlementBefore() for every report: the latest (created_at, id) among the reports with a lower id.
+  const prevSince = new Map<number, string>();
+  let latest: any = null;
+  for (const r of [...reports].sort((a, b) => a.id - b.id)) {
+    prevSince.set(r.id, latest?.created_at || EPOCH);
+    if (!latest || r.created_at > latest.created_at || (r.created_at === latest.created_at && r.id > latest.id)) latest = r;
+  }
+
+  const linked = new Set<number>((db.prepare(`
+    SELECT settlement_id as id FROM archived_transactions WHERE tenant_id = ? AND settlement_id IS NOT NULL
+    UNION SELECT settlement_id as id FROM archived_cash_flow WHERE tenant_id = ? AND settlement_id IS NOT NULL
+  `).all(tenantId, tenantId) as any[]).map((r) => r.id));
+
+  // Archived invoices edited after their settlement closed (computeChanges' edited_invoices).
+  const edited = new Set<number>((db.prepare(`
+    SELECT DISTINCT t.settlement_id as id
+    FROM transaction_edits e
+    JOIN archived_transactions t ON t.id = e.transaction_id AND t.tenant_id = ?
+    JOIN daily_reports r ON r.id = t.settlement_id AND r.tenant_id = ?
+    WHERE e.tenant_id = ? AND e.archived = 1
+      AND (r.settled_at IS NULL OR r.settled_at = '' OR e.created_at >= r.settled_at)
+  `).all(tenantId, tenantId, tenantId) as any[]).map((r) => r.id));
+
+  // The rebuilt DIFF_PATHS figures of every linked report with a snapshot to compare against,
+  // each over its own window: (previous settlement, settled_at].
+  const windows = reports
+    .filter((r) => r.__snap && linked.has(r.id))
+    .map((r) => [r.id, prevSince.get(r.id), r.settled_at || FAR_FUTURE]);
+  const figures = new Map<number, Record<string, number>>();
+  const add = (id: number, key: string, v: number) => {
+    let f = figures.get(id);
+    if (!f) figures.set(id, (f = {}));
+    f[key] = (f[key] || 0) + v;
+  };
+  if (windows.length) {
+    const win = `WITH win(id, since_at, until_at) AS (
+      SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?)
+    )`;
+    const winJson = JSON.stringify(windows);
+    const drawerId = drawerAccountId(tenantId);
+    const payAccClause = drawerId != null ? " AND (p.account_id IS NULL OR p.account_id = ?)" : " AND p.account_id IS NULL";
+    const cfAccClause = drawerId != null ? " AND (c.account_id IS NULL OR c.account_id = ?)" : " AND c.account_id IS NULL";
+    const accParam = drawerId != null ? [drawerId] : [];
+    const typeKey: Record<string, string> = Object.fromEntries(TYPES);
+
+    for (const row of db.prepare(`${win}
+      SELECT t.settlement_id as id, t.type as type, IFNULL(SUM(t.total_amount), 0) as total
+      FROM archived_transactions t JOIN win w ON w.id = t.settlement_id
+      WHERE t.tenant_id = ? AND t.type IN ('sale', 'refund', 'purchase') GROUP BY t.settlement_id, t.type
+    `).all(winJson, tenantId) as any[]) add(row.id, `${typeKey[row.type]}.total`, row.total);
+
+    for (const row of db.prepare(`${win}
+      SELECT t.settlement_id as id, p.method as method, IFNULL(SUM(p.amount / p.exchange_rate), 0) as v
+      FROM archived_payments p JOIN archived_transactions t ON p.transaction_id = t.id JOIN win w ON w.id = t.settlement_id
+      WHERE t.tenant_id = ? AND t.type = 'sale' AND p.created_at <= w.until_at GROUP BY t.settlement_id, p.method
+    `).all(winJson, tenantId) as any[]) add(row.id, `sales.by_method.${row.method}`, row.v);
+
+    // registerMovements()
+    for (const row of db.prepare(`${win}
+      SELECT t.settlement_id as id, t.type as type, IFNULL(SUM(p.amount / p.exchange_rate), 0) as total
+      FROM archived_payments p JOIN archived_transactions t ON p.transaction_id = t.id JOIN win w ON w.id = t.settlement_id
+      WHERE t.tenant_id = ? AND t.type IN ('sale', 'refund', 'purchase') AND p.method = 'cash'${payAccClause}
+        AND p.created_at > w.since_at AND p.created_at <= w.until_at
+      GROUP BY t.settlement_id, t.type
+    `).all(winJson, tenantId, ...accParam) as any[]) add(row.id, `cash.${row.type}`, row.total);
+    for (const row of db.prepare(`${win}
+      SELECT c.settlement_id as id,
+        IFNULL(SUM(CASE WHEN c.type = 'in' THEN c.amount / c.exchange_rate ELSE 0 END), 0) as total_in,
+        IFNULL(SUM(CASE WHEN c.type = 'out' THEN c.amount / c.exchange_rate ELSE 0 END), 0) as total_out
+      FROM archived_cash_flow c JOIN win w ON w.id = c.settlement_id
+      WHERE c.tenant_id = ?${cfAccClause} AND c.created_at > w.since_at AND c.created_at <= w.until_at
+      GROUP BY c.settlement_id
+    `).all(winJson, tenantId, ...accParam) as any[]) {
+      add(row.id, "cash.in", row.total_in);
+      add(row.id, "cash.out", row.total_out);
+    }
+  }
+
   return reports.map((r) => {
-    const { changes } = computeChanges(tenantId, r);
+    let changed = false;
+    let window_widened = false;
+    if (linked.has(r.id)) {
+      const since = prevSince.get(r.id) || EPOCH;
+      const snapAt = (path: string) => r[`__snap${snapPaths.indexOf(path)}`];
+      const recordedStart: string = r.period_start || (r.__snap ? snapAt("period_start") : null) || since;
+      window_widened = recordedStart > since;
+      changed = edited.has(r.id);
+      if (!changed && r.__snap) {
+        const f = figures.get(r.id) || {};
+        const v = (k: string) => f[k] || 0;
+        const expected = snapAt("register.opening") + v("cash.sale") - v("cash.refund") - v("cash.purchase") + v("cash.in") - v("cash.out");
+        changed = DIFF_PATHS.some((path) => {
+          if (window_widened && path === "register.expected") return false;
+          const now = Number(path === "register.expected" ? expected : v(path)) || 0;
+          return Math.abs((Number(snapAt(path)) || 0) - now) > DIFF_TOLERANCE;
+        });
+      }
+    }
+    const row: any = {};
+    for (const k of Object.keys(r)) if (!k.startsWith("__snap")) row[k] = r[k];
     return {
-      ...r,
+      ...row,
       ...effectiveFigures(r),
       corrections_count: counts.get(r.id) || 0,
-      changed_after_close: changes.changed,
-      window_widened: changes.window_widened,
+      changed_after_close: changed,
+      window_widened,
     };
   });
 }
