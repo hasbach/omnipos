@@ -1,5 +1,5 @@
 import { LbpPriceReview } from './products/LbpPriceReview';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence } from 'motion/react';
 import * as XLSX from 'xlsx';
@@ -35,6 +35,7 @@ import { BulkStockModal } from './stock/BulkStockModal';
 import { commerceApi, type CommerceStatus } from '../lib/commerceApi';
 import { translateServerError } from '../lib/serverErrors';
 import { bundleAvailability, bundleContentsLabel } from '../lib/bundles';
+import { createDebouncedRefresh, SYNC_REFRESH_DELAY_MS, type DebouncedRefresh } from '../lib/syncRefresh';
 
 type StockFilter = 'all' | 'low' | 'out' | 'service';
 type StatusFilter = 'all' | 'active' | 'disabled';
@@ -78,11 +79,20 @@ export default function ProductManagement() {
   const [showLabelPrinter, setShowLabelPrinter] = useState(false);
   const [labelPreSelected, setLabelPreSelected] = useState<number[]>([]);
 
+  // Socket-driven refreshes are debounced (and paused while hidden); the skeleton only shows on the
+  // first load so a background refresh after a sale keeps the current rows on screen.
+  const syncRefresh = useRef<DebouncedRefresh | null>(null);
+  const loadedOnce = useRef(false);
+
   const fetchProducts = useCallback(() => {
-    setLoading(true);
+    syncRefresh.current?.cancel(); // this fetch already covers any pending broadcast refresh
+    if (!loadedOnce.current) setLoading(true);
     api
       .get<Product[]>('/api/products')
-      .then(setProducts)
+      .then((rows) => {
+        loadedOnce.current = true;
+        setProducts(rows);
+      })
       .catch((err) => toast.error(err.message))
       .finally(() => setLoading(false));
   }, [toast]);
@@ -92,11 +102,20 @@ export default function ProductManagement() {
     api.get<Currency[]>('/api/currencies').then(setCurrencies).catch(() => {});
     commerceApi.status().then(setCommerce).catch(() => setCommerce(null));
 
+    const refresh = createDebouncedRefresh({ delayMs: SYNC_REFRESH_DELAY_MS, run: fetchProducts });
+    syncRefresh.current = refresh;
     const handleSync = (e: any) => {
-      if (e.detail?.type === 'PRODUCTS_UPDATED') fetchProducts();
+      if (e.detail?.type === 'PRODUCTS_UPDATED') refresh.trigger();
     };
+    const handleVisibility = () => refresh.onVisible();
     window.addEventListener('pos-sync', handleSync);
-    return () => window.removeEventListener('pos-sync', handleSync);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pos-sync', handleSync);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      refresh.cancel();
+      if (syncRefresh.current === refresh) syncRefresh.current = null;
+    };
   }, [fetchProducts]);
 
   const usdCurrency = useMemo(() => currencies.find((c) => c.code === 'USD') || { code: 'USD', symbol: '$', rate: 1 }, [currencies]);

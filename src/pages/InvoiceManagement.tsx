@@ -70,8 +70,14 @@ export default function InvoiceManagement() {
       .finally(() => setLoading(false));
   };
 
+  // The catalog is only needed by the editor: load it when the editor opens (fresh each time, so stock
+  // and prices reflect sales made since) instead of on every visit to the invoice list.
   useEffect(() => {
+    if (!editorOpen) return;
     api.get<Product[]>('/api/products').then(setProducts).catch(() => {});
+  }, [editorOpen]);
+
+  useEffect(() => {
     api.get<Stakeholder[]>('/api/stakeholders').then(setStakeholders).catch(() => {});
     api.get<CurrencyRow[]>('/api/currencies').then((rows) => { if (rows?.length) setCurrencies(rows); }).catch(() => {});
     api.get<any[]>('/api/users', { include_inactive: '1' }).then((users) => {
@@ -268,7 +274,6 @@ export default function InvoiceManagement() {
         onSaved={(id) => {
           setEditorOpen(false);
           fetchRows();
-          api.get<Product[]>('/api/products').then(setProducts).catch(() => {});
           setDetailId(id);
           setDetailOpen(true);
         }}
