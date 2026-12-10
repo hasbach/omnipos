@@ -33,7 +33,14 @@ export function unpaidRealMoney(txId: number, total: number, paymentsTable: 'pay
   const row = db.prepare(
     `SELECT IFNULL(SUM(amount / exchange_rate), 0) as paid FROM ${paymentsTable} WHERE transaction_id = ? AND ${REAL_MONEY_SQL}`
   ).get(txId) as any;
-  const unpaid = (total || 0) - (row?.paid || 0);
+  return unpaidFromPaid(total, row?.paid);
+}
+
+// The unpaid remainder given the real-money paid sum (`IFNULL(SUM(amount / exchange_rate), 0)` over the
+// REAL_MONEY_SQL payments). Callers that load many transactions at once compute that sum per transaction
+// in one grouped query and apply the same rule here.
+export function unpaidFromPaid(total: number, paid: number | null | undefined): number {
+  const unpaid = (total || 0) - (paid || 0);
   return Math.abs(unpaid) <= PAID_TOLERANCE_USD + 1e-9 ? 0 : unpaid;
 }
 
@@ -41,7 +48,11 @@ export function unpaidRealMoney(txId: number, total: number, paymentsTable: 'pay
 // sale/purchase -> -(unpaid), refund -> +(unpaid). Shared by stakeholderTxEffect below,
 // GET /api/transactions/:id (balance_effect) and PUT /api/transactions/:id (available store credit).
 export function transactionBalanceEffect(type: string, txId: number, total: number, paymentsTable: 'payments' | 'archived_payments' = 'payments'): number {
-  const unpaid = unpaidRealMoney(txId, total, paymentsTable);
+  return balanceEffectOfUnpaid(type, unpaidRealMoney(txId, total, paymentsTable));
+}
+
+/** transactionBalanceEffect for an already-computed unpaid remainder (see unpaidFromPaid). */
+export function balanceEffectOfUnpaid(type: string, unpaid: number): number {
   if (type === 'sale' || type === 'purchase') return -unpaid;
   if (type === 'refund') return unpaid;
   return 0;

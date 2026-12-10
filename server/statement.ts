@@ -1,6 +1,6 @@
 import { db } from './db.js';
-import { isRealMoney } from './paymentMethods.js';
-import { transactionBalanceEffect } from './balance.js';
+import { isRealMoney, REAL_MONEY_SQL } from './paymentMethods.js';
+import { balanceEffectOfUnpaid, unpaidFromPaid } from './balance.js';
 import { groupBundleLines } from './pricing.js';
 
 // Customer / supplier statement. Every row carries an `effect` (its change to the party's balance, in the
@@ -44,31 +44,97 @@ interface Ev {
   user: string | null;
 }
 
+// Fixed-text statements are prepared once, on first use, and reused (better-sqlite3 re-prepares them
+// itself after a schema change).
+const prepared = new Map<string, any>();
+function prep(sql: string): any {
+  let s = prepared.get(sql);
+  if (!s) { s = db.prepare(sql); prepared.set(sql, s); }
+  return s;
+}
+
+/** One transaction of the ledger, with the columns the open / activity statements need. */
+interface LedgerTx {
+  id: number;
+  archived: number; // 0 live, 1 settled (archived_* tables)
+  type: string;
+  total_amount: number;
+  created_at: string;
+  user_name: string | null;
+  original_transaction_id: number | null;
+  terminal_id: string | null;
+  terminal_sequence: number | null;
+  discount_type: string | null;
+  discount_value: number | null;
+}
+const txKey = (archived: unknown, id: number) => `${archived ? 1 : 0}:${id}`;
+
+// Per-transaction items, payments and real-money paid sums of ONE party, loaded set-based (one query per
+// table) instead of once per transaction. Rows come back in the same order the per-transaction queries
+// returned them (transaction_id, then id).
+function partyRows(sqlFor: (txTable: string, archived: boolean) => string, tenantId: number, stakeholderId: number | string): Map<string, any[]> {
+  const out = new Map<string, any[]>();
+  for (const archived of [false, true]) {
+    const sql = sqlFor(archived ? 'archived_transactions' : 'transactions', archived);
+    for (const r of prep(sql).all(tenantId, stakeholderId) as any[]) {
+      const key = txKey(archived, r.transaction_id);
+      let list = out.get(key);
+      if (!list) { list = []; out.set(key, list); }
+      list.push(r);
+    }
+  }
+  return out;
+}
+
+interface Ledger { rows: any[]; txns: Map<string, LedgerTx> }
+
 export function buildStatement(tenantId: number, stakeholderId: number | string): any[] {
-  const st = db.prepare("SELECT id, name, type, balance FROM stakeholders WHERE id = ? AND tenant_id = ?").get(stakeholderId, tenantId) as any;
-  if (!st) return [];
+  return buildLedger(tenantId, stakeholderId).rows;
+}
+
+function buildLedger(tenantId: number, stakeholderId: number | string): Ledger {
+  const txInfo = new Map<string, LedgerTx>();
+  const st = prep("SELECT id, name, type, balance FROM stakeholders WHERE id = ? AND tenant_id = ?").get(stakeholderId, tenantId) as any;
+  if (!st) return { rows: [], txns: txInfo };
   const isSupplier = st.type === 'supplier';
   const events: Ev[] = [];
   let seq = 0;
 
   // 1. Transactions
-  const txns = db.prepare(`
+  const txCols = 'id, user_id, type, total_amount, created_at, original_transaction_id, terminal_id, terminal_sequence, discount_type, discount_value';
+  const txns = prep(`
     SELECT t.*, u.name as user_name
     FROM (
-      SELECT id, user_id, type, total_amount, created_at, 0 as archived FROM transactions WHERE tenant_id = ? AND stakeholder_id = ?
+      SELECT ${txCols}, 0 as archived FROM transactions WHERE tenant_id = ? AND stakeholder_id = ?
       UNION ALL
-      SELECT id, user_id, type, total_amount, created_at, 1 as archived FROM archived_transactions WHERE tenant_id = ? AND stakeholder_id = ?
+      SELECT ${txCols}, 1 as archived FROM archived_transactions WHERE tenant_id = ? AND stakeholder_id = ?
     ) t
     LEFT JOIN users u ON t.user_id = u.id
     ORDER BY t.created_at ASC, t.id ASC
-  `).all(tenantId, stakeholderId, tenantId, stakeholderId) as any[];
+  `).all(tenantId, stakeholderId, tenantId, stakeholderId) as LedgerTx[];
+
+  const partyTx = (txTable: string) => `SELECT id FROM ${txTable} WHERE tenant_id = ? AND stakeholder_id = ?`;
+  // INNER JOIN products, as before: a line whose product row is gone is not listed (nor counted).
+  const itemsByTx = partyRows((txTable, archived) => `
+    SELECT ti.transaction_id, ti.quantity, ti.unit_price, ti.bundle_id, ti.bundle_name, ti.bundle_qty, ti.bundle_line, p.name
+    FROM ${archived ? 'archived_transaction_items' : 'transaction_items'} ti JOIN products p ON ti.product_id = p.id
+    WHERE ti.transaction_id IN (${partyTx(txTable)}) ORDER BY ti.transaction_id ASC, ti.id ASC
+  `, tenantId, stakeholderId);
+  const paymentsByTx = partyRows((txTable, archived) => `
+    SELECT transaction_id, id, amount, method, currency, exchange_rate, created_at FROM ${archived ? 'archived_payments' : 'payments'}
+    WHERE transaction_id IN (${partyTx(txTable)}) ORDER BY transaction_id ASC, id ASC
+  `, tenantId, stakeholderId);
+  // Real-money paid per transaction, exactly as server/balance.ts unpaidRealMoney sums it in SQL (a NULL or
+  // 0 exchange_rate makes that payment's share NULL, which SUM skips).
+  const paidByTx = partyRows((txTable, archived) => `
+    SELECT transaction_id, IFNULL(SUM(amount / exchange_rate), 0) AS paid FROM ${archived ? 'archived_payments' : 'payments'}
+    WHERE transaction_id IN (${partyTx(txTable)}) AND ${REAL_MONEY_SQL} GROUP BY transaction_id
+  `, tenantId, stakeholderId);
 
   for (const t of txns) {
-    const itemsTable = t.archived ? 'archived_transaction_items' : 'transaction_items';
-    const paymentsTable = t.archived ? 'archived_payments' : 'payments';
-    const items = db.prepare(`
-      SELECT ti.quantity, ti.unit_price, ti.bundle_id, ti.bundle_name, ti.bundle_qty, ti.bundle_line, p.name FROM ${itemsTable} ti JOIN products p ON ti.product_id = p.id WHERE ti.transaction_id = ?
-    `).all(t.id) as any[];
+    const key = txKey(t.archived, t.id);
+    txInfo.set(key, t);
+    const items = itemsByTx.get(key) || [];
     // A sold bundle reads as one entry ("2x Breakfast deal"), not as its component rows.
     const itemsList = groupBundleLines(items).map((e) => (e.kind === 'bundle' ? `${e.bundle_qty}x ${e.bundle_name}` : `${e.row.quantity}x ${e.row.name}`)).join(', ');
     const sign = t.type === 'refund' ? 1 : -1; // refund raises the balance; sale/purchase lowers it
@@ -85,7 +151,7 @@ export function buildStatement(tenantId: number, stakeholderId: number | string)
       });
     }
 
-    const payments = db.prepare(`SELECT * FROM ${paymentsTable} WHERE transaction_id = ? ORDER BY id ASC`).all(t.id) as any[];
+    const payments = paymentsByTx.get(key) || [];
     for (const p of payments) {
       const rate = p.exchange_rate || 1;
       const usd = p.amount / rate;
@@ -124,7 +190,7 @@ export function buildStatement(tenantId: number, stakeholderId: number | string)
     // payment row (amount_original / currency stay as paid). Uses the same helper as the balance itself.
     const rows = events.slice(txStart);
     const residue = rows.reduce((s, e) => s + e.effect, 0);
-    if (Math.abs(residue) > 1e-9 && transactionBalanceEffect(t.type, t.id, t.total_amount, paymentsTable) === 0) {
+    if (Math.abs(residue) > 1e-9 && balanceEffectOfUnpaid(t.type, unpaidFromPaid(t.total_amount, paidByTx.get(key)?.[0]?.paid)) === 0) {
       const last = [...rows].reverse().find((e) => PAYMENT_EVENT_TYPES.has(e.type));
       if (last) last.effect -= residue;
     }
@@ -132,7 +198,7 @@ export function buildStatement(tenantId: number, stakeholderId: number | string)
   }
 
   // 2. Non-transaction adjustments from the balance log
-  const logRows = db.prepare(`
+  const logRows = prep(`
     SELECT l.*, u.name AS user_name FROM stakeholder_balance_log l LEFT JOIN users u ON u.id = l.user_id
     WHERE l.tenant_id = ? AND l.stakeholder_id = ? AND l.reference_id IS NULL
       AND l.source IN (${LOG_SOURCES.map(() => '?').join(',')})
@@ -160,13 +226,13 @@ export function buildStatement(tenantId: number, stakeholderId: number | string)
   }
 
   // 3. Legacy balance payments recorded only in cash_flow, before the balance log existed
-  const firstLog = db.prepare("SELECT MIN(created_at) AS first FROM stakeholder_balance_log WHERE tenant_id = ? AND stakeholder_id = ?").get(tenantId, stakeholderId) as any;
+  const firstLog = prep("SELECT MIN(created_at) AS first FROM stakeholder_balance_log WHERE tenant_id = ? AND stakeholder_id = ?").get(tenantId, stakeholderId) as any;
   // cash_flow only stores the counterparty NAME — when two parties share it, a legacy row can't be attributed
   // safely, so leave those to the reconciling opening line rather than show it on the wrong statement.
-  const sameName = db.prepare("SELECT COUNT(*) AS n FROM stakeholders WHERE tenant_id = ? AND name = ?").get(tenantId, st.name) as any;
+  const sameName = prep("SELECT COUNT(*) AS n FROM stakeholders WHERE tenant_id = ? AND name = ?").get(tenantId, st.name) as any;
   if (firstLog?.first && (sameName?.n || 0) <= 1) {
     const category = isSupplier ? 'supplier_payment' : 'customer_collection';
-    const legacy = db.prepare(`
+    const legacy = prep(`
       SELECT * FROM (
         SELECT id, amount, currency, exchange_rate, reason, created_at, category, counterparty, tenant_id, user_id FROM cash_flow
         UNION ALL
@@ -209,7 +275,7 @@ export function buildStatement(tenantId: number, stakeholderId: number | string)
 
   // 6/7. Running balance (app convention) + natural debit/credit columns
   let running = 0;
-  return events.map((e) => {
+  const rows = events.map((e) => {
     running += e.effect;
     const increases = e.effect < 0 ? -e.effect : 0; // grows what they owe us / what we owe them
     const payments = e.effect > 0 ? e.effect : 0;
@@ -229,6 +295,7 @@ export function buildStatement(tenantId: number, stakeholderId: number | string)
     if (e.reconciling) row.reconciling = true;
     return row;
   });
+  return { rows, txns: txInfo };
 }
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -269,10 +336,49 @@ export interface StatementItem {
 /** Product lines of one transaction (live or archived), shaped for printing. */
 export function loadStatementItems(txId: number, archived: boolean): StatementItem[] {
   const table = archived ? 'archived_transaction_items' : 'transaction_items';
-  const rows = db.prepare(`
+  const rows = prep(`
     SELECT ti.*, COALESCE(p.name, 'Item') AS name FROM ${table} ti LEFT JOIN products p ON ti.product_id = p.id
     WHERE ti.transaction_id = ? ORDER BY ti.id ASC
   `).all(txId) as any[];
+  return shapeStatementItems(rows);
+}
+
+const ITEM_CHUNK = 500; // bound parameters per IN (...) list
+
+/** loadStatementItems for many transactions of one table at once (chunked IN lists): txId -> lines. */
+function loadStatementItemsMany(txIds: number[], archived: boolean): Map<number, StatementItem[]> {
+  const table = archived ? 'archived_transaction_items' : 'transaction_items';
+  const byTx = new Map<number, any[]>();
+  const ids = [...new Set(txIds)];
+  for (let i = 0; i < ids.length; i += ITEM_CHUNK) {
+    const chunk = ids.slice(i, i + ITEM_CHUNK);
+    const rows = db.prepare(`
+      SELECT ti.*, COALESCE(p.name, 'Item') AS name FROM ${table} ti LEFT JOIN products p ON ti.product_id = p.id
+      WHERE ti.transaction_id IN (${chunk.map(() => '?').join(',')}) ORDER BY ti.transaction_id ASC, ti.id ASC
+    `).all(...chunk) as any[];
+    for (const r of rows) {
+      let list = byTx.get(r.transaction_id);
+      if (!list) { list = []; byTx.set(r.transaction_id, list); }
+      list.push(r);
+    }
+  }
+  const out = new Map<number, StatementItem[]>();
+  for (const id of ids) out.set(id, shapeStatementItems(byTx.get(id) || []));
+  return out;
+}
+
+/** Items of (archived, txId) pairs, keyed by txKey. */
+function loadItemsFor(refs: Array<{ tx_id: number; archived: boolean }>): Map<string, StatementItem[]> {
+  const out = new Map<string, StatementItem[]>();
+  for (const archived of [false, true]) {
+    const ids = refs.filter((r) => r.archived === archived).map((r) => r.tx_id);
+    if (!ids.length) continue;
+    for (const [id, items] of loadStatementItemsMany(ids, archived)) out.set(txKey(archived, id), items);
+  }
+  return out;
+}
+
+function shapeStatementItems(rows: any[]): StatementItem[] {
   // The component rows of one sold bundle print as ONE line: the bundle, its quantity and price.
   return groupBundleLines(rows).map((entry): StatementItem => {
     if (entry.kind === 'bundle') {
@@ -359,18 +465,23 @@ export function applyCentFix(items: { remaining: number; debt: number }[], previ
 // the NEWEST debts. Walk the debts newest -> oldest until they add up to what is owed; the debt where
 // the sum crosses the balance is partially paid, older ones are fully paid. The total equals the
 // balance by construction (any gap the history can't explain goes to previous_balance).
-export function buildOpenStatement(tenantId: number, stakeholderId: number | string): OpenStatement | null {
-  const st = db.prepare("SELECT balance FROM stakeholders WHERE id = ? AND tenant_id = ?").get(stakeholderId, tenantId) as any;
+type Slot = { tx_id?: number; archived?: boolean; type: string; date: string; effect: number };
+type OpenAllocation =
+  | { kind: 'none'; credit: number } // nothing owed
+  | { kind: 'open'; due: number; previous: number; taken: { slot: Slot; remaining: number; debt: number }[]; returnedOf: Map<Slot, number>; txns: Map<string, LedgerTx> };
+
+function allocateOpenOrders(tenantId: number, stakeholderId: number | string): OpenAllocation | null {
+  const st = prep("SELECT balance FROM stakeholders WHERE id = ? AND tenant_id = ?").get(stakeholderId, tenantId) as any;
   if (!st) return null;
   const balance = round2(st.balance || 0);
   const due = -balance;
-  if (due <= 0.005) return { previous_balance: 0, orders: [], total_due: 0, credit: balance > 0.005 ? balance : 0 };
+  if (due <= 0.005) return { kind: 'none', credit: balance > 0.005 ? balance : 0 };
 
   // One slot per transaction (its rows summed) or per non-transaction row, in ledger order.
-  type Slot = { tx_id?: number; archived?: boolean; type: string; date: string; effect: number };
   const slots: Slot[] = [];
   const byTx = new Map<number, Slot>();
-  for (const r of buildStatement(tenantId, stakeholderId)) {
+  const ledger = buildLedger(tenantId, stakeholderId);
+  for (const r of ledger.rows) {
     if (r.tx_id == null) { slots.push({ type: r.type, date: r.date, effect: r.effect }); continue; }
     let s = byTx.get(r.tx_id);
     if (!s) { s = { tx_id: r.tx_id, archived: !!r.archived, type: r.type, date: r.date, effect: 0 }; byTx.set(r.tx_id, s); slots.push(s); }
@@ -381,7 +492,7 @@ export function buildOpenStatement(tenantId: number, stakeholderId: number | str
   const returnedOf = new Map<Slot, number>(); // refund credit netted into each original order
   for (const refund of slots) {
     if (refund.type !== 'refund' || refund.tx_id == null || refund.effect <= 0.005) continue;
-    const row = db.prepare(`SELECT original_transaction_id FROM ${refund.archived ? 'archived_transactions' : 'transactions'} WHERE id = ?`).get(refund.tx_id) as any;
+    const row = ledger.txns.get(txKey(refund.archived, refund.tx_id));
     const original = row?.original_transaction_id != null ? byTx.get(row.original_transaction_id) : undefined;
     if (!original || original === refund || original.effect >= -0.005) continue;
     const amt = round2(Math.min(refund.effect, -original.effect));
@@ -404,11 +515,21 @@ export function buildOpenStatement(tenantId: number, stakeholderId: number | str
 
   for (const t of taken) t.remaining = round2(t.remaining);
   const previousBefore = left > 0.005 ? round2(left) : 0;
-  let previous = taken.length ? applyCentFix(taken, previousBefore, round2(due)) : previousBefore;
+  const previous = taken.length ? applyCentFix(taken, previousBefore, round2(due)) : previousBefore;
+  return { kind: 'open', due, previous, taken, returnedOf, txns: ledger.txns };
+}
+
+export function buildOpenStatement(tenantId: number, stakeholderId: number | string): OpenStatement | null {
+  const alloc = allocateOpenOrders(tenantId, stakeholderId);
+  if (!alloc) return null;
+  if (alloc.kind === 'none') return { previous_balance: 0, orders: [], total_due: 0, credit: alloc.credit };
+  const { due, taken, returnedOf, txns } = alloc;
+  let previous = alloc.previous;
+  const itemsOf = loadItemsFor(taken.filter((t) => t.slot.tx_id != null).map((t) => ({ tx_id: t.slot.tx_id!, archived: !!t.slot.archived })));
   const orders: OpenOrder[] = [];
   for (const { slot, remaining } of taken) {
     if (slot.tx_id == null) { previous = round2(previous + remaining); continue; }
-    const tx = db.prepare(`SELECT * FROM ${slot.archived ? 'archived_transactions' : 'transactions'} WHERE id = ?`).get(slot.tx_id) as any || { id: slot.tx_id, total_amount: remaining };
+    const tx: any = txns.get(txKey(slot.archived, slot.tx_id)) || { id: slot.tx_id, total_amount: remaining };
     const total = round2(tx.total_amount || 0);
     const returned = returnedOf.get(slot) || 0;
     const paid = Math.max(0, round2(total - remaining - returned));
@@ -418,7 +539,7 @@ export function buildOpenStatement(tenantId: number, stakeholderId: number | str
       date: slot.date,
       date_label: localStampLabel(slot.date),
       type: slot.type as 'sale' | 'purchase',
-      items: loadStatementItems(slot.tx_id, !!slot.archived),
+      items: itemsOf.get(txKey(slot.archived, slot.tx_id)) || [],
       discount: tx.discount_type && tx.discount_value > 0 ? { type: tx.discount_type, value: tx.discount_value } : null,
       total,
       paid,
@@ -429,6 +550,23 @@ export function buildOpenStatement(tenantId: number, stakeholderId: number | str
   }
   return { previous_balance: previous, orders, total_due: round2(due), credit: 0 };
 }
+
+/**
+ * What is still owed on each open order (invoice id -> remaining), exactly as buildOpenStatement's
+ * `orders` say, without loading item lines or building the printable rows. Orders not listed are fully
+ * covered. null when the party does not exist.
+ */
+export function openOrderRemainders(tenantId: number, stakeholderId: number | string): Map<number, number> | null {
+  const alloc = allocateOpenOrders(tenantId, stakeholderId);
+  if (!alloc) return null;
+  const out = new Map<number, number>();
+  if (alloc.kind === 'none') return out;
+  for (const { slot, remaining } of alloc.taken) {
+    if (slot.tx_id != null) out.set(Number(slot.tx_id), Number(remaining) || 0);
+  }
+  return out;
+}
+
 
 export interface ActivityRow {
   date: string;
@@ -465,23 +603,18 @@ export function buildActivityStatement(tenantId: number, stakeholderId: number |
   let opening = 0;
   const rows: ActivityRow[] = [];
   // Same receipt number as "Unpaid orders" (MAIN-0013 / #13), on the invoice row and its payments alike.
-  const refs = new Map<string, string>();
+  const ledger = buildLedger(tenantId, stakeholderId);
   const refOf = (r: any): string => {
     if (r.tx_id == null) return r.reference;
-    const key = `${r.archived ? 'a' : 'l'}${r.tx_id}`;
-    let ref = refs.get(key);
-    if (ref === undefined) {
-      const tx = db.prepare(`SELECT id, terminal_id, terminal_sequence FROM ${r.archived ? 'archived_transactions' : 'transactions'} WHERE id = ?`).get(r.tx_id) as any;
-      ref = tx ? receiptRef(tx) : r.reference;
-      refs.set(key, ref!);
-    }
-    return ref!;
+    const tx = ledger.txns.get(txKey(r.archived, r.tx_id));
+    return tx ? receiptRef(tx) : r.reference;
   };
+  const needItems: Array<{ row: ActivityRow; tx_id: number; archived: boolean }> = [];
   // Opening lines that START the ledger (the party's creation balance, or the synthetic reconciling line)
   // are folded into the opening balance instead of listed, so the first day never reads
   // "Opening balance $0" followed by an "Opening balance" row.
   let leading = true;
-  for (const r of buildStatement(tenantId, stakeholderId)) {
+  for (const r of ledger.rows) {
     const day = localDateOf(r.date);
     const isOpening = r.type === 'opening' && r.tx_id == null;
     if (day < from) { opening = r.balance; if (!isOpening) leading = false; continue; }
@@ -496,10 +629,13 @@ export function buildActivityStatement(tenantId: number, stakeholderId: number |
     if (r.reconciling) row.reconciling = true;
     if (r.tx_id != null && INVOICE_TYPES.has(r.type)) {
       row.tx_id = r.tx_id;
-      row.items = loadStatementItems(r.tx_id, !!r.archived);
+      row.items = []; // filled below, in one batch per table
+      needItems.push({ row, tx_id: r.tx_id, archived: !!r.archived });
     }
     rows.push(row);
   }
+  const itemsOf = loadItemsFor(needItems);
+  for (const n of needItems) n.row.items = itemsOf.get(txKey(n.archived, n.tx_id)) || [];
   const closing = rows.length ? rows[rows.length - 1].balance : opening;
   return {
     from, to,
