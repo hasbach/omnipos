@@ -4,6 +4,7 @@ import { REAL_MONEY_SQL } from "../paymentMethods.js";
 import { computeSpendableCash, averageDailyOwnerDraws } from "./spendableCash.js";
 import { loadOpenPayablesReceivables } from "./payablesData.js";
 import { localDateIso } from "./coreBridge.js";
+import { utcCeil, utcFloor } from "../localDayRange.js";
 import { forecastDate, projectCashForecast, type ForecastObligation } from "./cashForecast.js";
 
 export function loadCashForecast(tenantId: number, today = localDateIso(), readOnly = false) {
@@ -15,11 +16,11 @@ export function loadCashForecast(tenantId: number, today = localDateIso(), readO
        FROM ${payments} p WHERE p.transaction_id = t.id AND p.deleted_at IS NULL AND p.${REAL_MONEY_SQL}) AS cash_usd
     FROM ${table} t WHERE t.tenant_id = @tenant AND t.deleted_at IS NULL AND t.type = 'sale'
       AND COALESCE(t.status, '') NOT IN ('void', 'voided', 'canceled', 'cancelled')
-      AND date(t.created_at, 'localtime') >= @from AND date(t.created_at, 'localtime') < @today
+      AND t.created_at >= @utc_from AND t.created_at < @utc_today AND date(t.created_at, 'localtime') >= @from AND date(t.created_at, 'localtime') < @today
       AND (t.stakeholder_id IS NULL OR t.stakeholder_id != COALESCE(
         (SELECT owner_stakeholder_id FROM or_tenant_config WHERE tenant_id = @tenant AND deleted_at IS NULL), -1))`;
   const sales = db.prepare(`${branch('transactions', 'payments')} UNION ALL ${branch('archived_transactions', 'archived_payments')}`)
-    .all({ tenant: tenantId, today, from: forecastDate(today, -56) }) as Array<{ date: string; revenue_usd: number; cash_usd: number }>;
+    .all({ tenant: tenantId, today, from: forecastDate(today, -56), utc_from: utcFloor(forecastDate(today, -56)), utc_today: utcCeil(today) }) as Array<{ date: string; revenue_usd: number; cash_usd: number }>;
   const revenue = sales.reduce((sum, s) => sum + s.revenue_usd, 0);
   return projectCashForecast({
     today, liquid_cash_usd: cash.total_liquid_cash_usd, min_float_usd: cash.min_drawer_float_usd,

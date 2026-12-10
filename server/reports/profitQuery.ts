@@ -1,6 +1,7 @@
 import { db } from "../db.js";
 import { computeProfit, profitCalendar, type FixedObligation, type ProfitLine, type ProfitOutflow } from "./profit.js";
 import { dailySalesDate, dailySalesTypeFilter } from "./sales.js";
+import { utcCeil, utcFloor } from "../localDayRange.js";
 
 function salesBranch(transactions: string, items: string) {
   return `
@@ -11,7 +12,7 @@ function salesBranch(transactions: string, items: string) {
     FROM (
       SELECT *, ${dailySalesDate} AS day FROM ${transactions}
       WHERE tenant_id = @tenant AND ${dailySalesTypeFilter} AND type IN ('sale', 'refund')
-        AND ${dailySalesDate} BETWEEN @from AND @to
+        AND created_at >= @utc_from AND created_at < @utc_to AND ${dailySalesDate} BETWEEN @from AND @to
     ) t
     JOIN ${items} i ON i.transaction_id = t.id AND i.deleted_at IS NULL
     LEFT JOIN products p ON p.id = i.product_id AND p.tenant_id = @tenant
@@ -23,13 +24,15 @@ function outflowBranch(table: string) {
     SELECT ${dailySalesDate} AS day, category, reason, amount, exchange_rate
     FROM ${table}
     WHERE tenant_id = @tenant AND type = 'out' AND deleted_at IS NULL
-      AND ${dailySalesDate} BETWEEN @from AND @to
+      AND created_at >= @utc_from AND created_at < @utc_to AND ${dailySalesDate} BETWEEN @from AND @to
   `;
 }
 
 export function readProfitReport(tenant: number, now = new Date(), day?: string) {
   const calendar = profitCalendar(now);
   const bounds = { tenant, from: day ?? calendar.days[0], to: day ?? calendar.days[calendar.days.length - 1] };
+  // Padded raw created_at range so the date filters can use the (tenant_id, created_at) index — see localDayRange.ts.
+  const rawBounds = { ...bounds, utc_from: utcFloor(bounds.from), utc_to: utcCeil(bounds.to) };
   const config = db.prepare(`
     SELECT owner_stakeholder_id FROM or_tenant_config
     WHERE tenant_id = ? AND deleted_at IS NULL
@@ -38,10 +41,10 @@ export function readProfitReport(tenant: number, now = new Date(), day?: string)
     ${salesBranch("transactions", "transaction_items")}
     UNION ALL
     ${salesBranch("archived_transactions", "archived_transaction_items")}
-  `).all({ ...bounds, owner: config?.owner_stakeholder_id ?? null }) as ProfitLine[];
+  `).all({ ...rawBounds, owner: config?.owner_stakeholder_id ?? null }) as ProfitLine[];
   const outflows = db.prepare(`
     ${outflowBranch("cash_flow")} UNION ALL ${outflowBranch("archived_cash_flow")}
-  `).all(bounds) as ProfitOutflow[];
+  `).all(rawBounds) as ProfitOutflow[];
   // OR cash draws already have a Core owner_withdrawal outflow. Add only the goods portion here.
   const goodsDraws = db.prepare(`
     SELECT draw_date AS day, goods_cost_total AS amount FROM or_owner_draws

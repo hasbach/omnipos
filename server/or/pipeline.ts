@@ -56,7 +56,7 @@ function computeSkuMetrics(tenantId: number): number {
              FROM transaction_items ti
              JOIN transactions t ON t.id = ti.transaction_id
             WHERE t.tenant_id = ? AND t.type = 'sale' AND t.deleted_at IS NULL
-              AND datetime(t.created_at) >= datetime('now', '-30 days')
+              AND t.created_at >= date('now', '-32 days') AND datetime(t.created_at) >= datetime('now', '-30 days')
            UNION ALL
            SELECT ati.product_id,
                   date(at.created_at, 'localtime') AS sale_day,
@@ -66,7 +66,7 @@ function computeSkuMetrics(tenantId: number): number {
              FROM archived_transaction_items ati
              JOIN archived_transactions at ON at.id = ati.transaction_id
             WHERE at.tenant_id = ? AND at.type = 'sale'
-              AND datetime(at.created_at) >= datetime('now', '-30 days')
+              AND at.created_at >= date('now', '-32 days') AND datetime(at.created_at) >= datetime('now', '-30 days')
          )
         GROUP BY product_id, sale_day`
     )

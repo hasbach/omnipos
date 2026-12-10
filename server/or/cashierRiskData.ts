@@ -2,10 +2,14 @@ import { db } from '../db.js';
 import { localDateIso } from './coreBridge.js';
 import { analyzeCashierRisk, cashierBriefingItems, riskMetrics, type CashierDay } from './cashierRisk.js';
 import { sessionHasPermission } from '../permissions.js';
+import { utcCeil, utcFloor } from '../localDayRange.js';
 
 export function loadCashierRisk(tenantId: number, today = localDateIso()) {
   const yesterday = db.prepare("SELECT date(?, '-1 day') AS date").get(today) as { date: string };
   const days = new Map<string, CashierDay>();
+  // Padded raw created_at range over the 60-day window, so the date filters can use an index (localDayRange.ts).
+  const windowStart = db.prepare("SELECT date(?, '-60 days') AS date").get(today) as { date: string | null };
+  const raw = [utcFloor(windowStart.date), utcCeil(today)];
   const get = (r: any) => {
     const key = `${r.cashier}:${r.date}`;
     if (!days.has(key)) days.set(key, { cashier: r.cashier, name: r.name, date: r.date, sales: 0, voids: 0, refunds: 0, discounts: 0, overrides: 0, cash_difference: 0 });
@@ -18,10 +22,10 @@ export function loadCashierRisk(tenantId: number, today = localDateIso()) {
       SELECT t.id AS id, t.user_id AS user_id, t.created_at AS created_at, t.type AS type,
         t.status AS status, t.discount_value AS discount_value, t.price_level AS price_level,
         t.currency AS currency, 0 AS archived FROM transactions t
-        WHERE t.tenant_id = ? AND t.deleted_at IS NULL AND date(t.created_at, 'localtime') >= date(?, '-60 days') AND date(t.created_at, 'localtime') < date(?)
+        WHERE t.tenant_id = ? AND t.deleted_at IS NULL AND t.created_at >= ? AND t.created_at < ? AND date(t.created_at, 'localtime') >= date(?, '-60 days') AND date(t.created_at, 'localtime') < date(?)
       UNION ALL
       SELECT t.id, t.user_id, t.created_at, t.type, t.status, t.discount_value, t.price_level, t.currency, 1
-        FROM archived_transactions t WHERE t.tenant_id = ? AND t.deleted_at IS NULL AND date(t.created_at, 'localtime') >= date(?, '-60 days') AND date(t.created_at, 'localtime') < date(?)
+        FROM archived_transactions t WHERE t.tenant_id = ? AND t.deleted_at IS NULL AND t.created_at >= ? AND t.created_at < ? AND date(t.created_at, 'localtime') >= date(?, '-60 days') AND date(t.created_at, 'localtime') < date(?)
     ), lines AS (
       SELECT i.transaction_id AS transaction_id, i.product_id AS product_id, i.unit_price AS unit_price,
         i.discount_value AS discount_value, i.uom_id AS uom_id, 0 AS archived FROM transaction_items i
@@ -45,7 +49,7 @@ export function loadCashierRisk(tenantId: number, today = localDateIso()) {
       ) THEN 1 ELSE 0 END) AS overrides
     FROM tx t JOIN users u ON u.id = t.user_id AND u.tenant_id = ?
     WHERE u.global_id IS NOT NULL AND t.type IN ('sale', 'refund') GROUP BY u.id, date(t.created_at, 'localtime'), shift
-  `).all(tenantId, today, today, tenantId, today, today, tenantId, tenantId) as any[];
+  `).all(tenantId, ...raw, today, today, tenantId, ...raw, today, today, tenantId, tenantId) as any[];
   for (const row of sales) {
     const day = get(row);
     day.sales += row.sales;
@@ -64,7 +68,7 @@ export function loadCashierRisk(tenantId: number, today = localDateIso()) {
   const closes = db.prepare(`SELECT u.global_id AS cashier, u.name AS name, date(l.created_at, 'localtime') AS date, l.details AS details
     FROM user_logs l JOIN users u ON u.id = l.user_id AND u.tenant_id = l.tenant_id
     WHERE l.tenant_id = ? AND l.action = 'Cashier Cash Out'
-      AND date(l.created_at, 'localtime') >= date(?, '-60 days') AND date(l.created_at, 'localtime') < date(?)`).all(tenantId, today, today) as any[];
+      AND l.created_at >= ? AND l.created_at < ? AND date(l.created_at, 'localtime') >= date(?, '-60 days') AND date(l.created_at, 'localtime') < date(?)`).all(tenantId, ...raw, today, today) as any[];
   for (const close of closes) {
     if (liveDays.has(`${close.cashier}:${close.date}`)) continue;
     const match = /Diff: (-?\d+(?:\.\d+)?)/.exec(close.details || '');
