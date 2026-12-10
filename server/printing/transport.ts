@@ -51,14 +51,12 @@ function sendRawToNetworkPrinter(address: string, data: Buffer): Promise<void> {
 // thermal printers that are installed as a normal Windows printer (USB, or Bluetooth
 // paired as a printer queue), using the well-known WritePrinter() Win32 API via a small
 // embedded PowerShell/C# helper (no native Node module / build step required).
-const RAW_PRINT_PS1 = `
-param(
-  [Parameter(Mandatory=$true)][string]$PrinterName,
-  [Parameter(Mandatory=$true)][string]$DataPath
-)
-
-Add-Type -TypeDefinition @"
-using System;
+//
+// The C# helper is compiled once (csc.exe via Add-Type -OutputAssembly) into a DLL named after
+// a hash of its source, kept in the app data folder, and every later job just loads it with
+// Add-Type -Path. That removes the per-job C# compile from the receipt/drawer-kick path. If the
+// DLL can't be written or loaded, the script falls back to the old in-memory Add-Type compile.
+const RAW_PRINT_CS = `using System;
 using System.Runtime.InteropServices;
 
 public class OmniPosRawPrint {
@@ -114,7 +112,38 @@ public class OmniPosRawPrint {
         return success;
     }
 }
-"@
+`;
+
+const RAW_PRINT_PS1 = `
+param(
+  [Parameter(Mandatory=$true)][string]$PrinterName,
+  [Parameter(Mandatory=$true)][string]$DataPath,
+  [Parameter(Mandatory=$true)][string]$DllPath,
+  [string]$CompilePath = ''
+)
+
+$source = @"
+${RAW_PRINT_CS}"@
+
+if ($CompilePath) {
+  try {
+    Add-Type -TypeDefinition $source -OutputAssembly $CompilePath -OutputType Library -ErrorAction Stop
+    try { [System.IO.File]::Move($CompilePath, $DllPath) } catch {}
+  } catch {}
+}
+
+$loaded = $false
+if (Test-Path -LiteralPath $DllPath) {
+  try {
+    Add-Type -Path $DllPath -ErrorAction Stop
+    $loaded = $true
+  } catch {
+    try { Remove-Item -LiteralPath $DllPath -Force -ErrorAction Stop } catch {}
+  }
+}
+if (-not $loaded) {
+  Add-Type -TypeDefinition $source
+}
 
 $bytes = [System.IO.File]::ReadAllBytes($DataPath)
 $ok = [OmniPosRawPrint]::SendBytesToPrinter($PrinterName, $bytes)
@@ -126,6 +155,67 @@ if (-not $ok) {
 Write-Output "OK"
 `;
 
+// Hash of the helper (script + C# source): a source change gets a new DLL name, so a stale
+// compiled helper is never reused.
+export function rawPrintHash(script: string = RAW_PRINT_PS1): string {
+  return crypto.createHash('sha256').update(script).digest('hex').slice(0, 16);
+}
+
+// Where the compiled helper lives: %APPDATA%\OmniPOS (the app's data folder), or the temp
+// folder when APPDATA isn't set.
+export function rawPrintCacheDir(): string {
+  return process.env.APPDATA ? path.join(process.env.APPDATA, 'OmniPOS') : os.tmpdir();
+}
+
+export interface RawPrintJobPlan {
+  scriptPath: string;
+  dllPath: string;
+  compilePath: string | null;
+  args: string[];
+}
+
+// Pure: builds the PowerShell invocation for one job. The DLL is compiled (to a unique temp
+// name, then renamed into place) only when it doesn't exist yet; otherwise the job just loads it.
+export function planRawPrintJob(opts: {
+  printerName: string;
+  dataPath: string;
+  cacheDir: string;
+  dllExists: boolean;
+  id: string;
+  hash?: string;
+}): RawPrintJobPlan {
+  const hash = opts.hash ?? rawPrintHash();
+  const scriptPath = path.join(opts.cacheDir, `omnipos-rawprint-${hash}.ps1`);
+  const dllPath = path.join(opts.cacheDir, `omnipos-rawprint-${hash}.dll`);
+  const compilePath = opts.dllExists ? null : path.join(opts.cacheDir, `omnipos-rawprint-${hash}.${opts.id}.tmp.dll`);
+  const args = [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', scriptPath,
+    '-PrinterName', opts.printerName,
+    '-DataPath', opts.dataPath,
+    '-DllPath', dllPath,
+  ];
+  if (compilePath) args.push('-CompilePath', compilePath);
+  return { scriptPath, dllPath, compilePath, args };
+}
+
+// Writes the static helper script once (atomically, via a temp file + rename) if it's missing.
+function ensureRawPrintScript(scriptPath: string, id: string): void {
+  if (fs.existsSync(scriptPath)) return;
+  fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+  const tmp = `${scriptPath}.${id}.tmp`;
+  fs.writeFileSync(tmp, RAW_PRINT_PS1, 'utf8');
+  try {
+    fs.renameSync(tmp, scriptPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch {}
+    if (!fs.existsSync(scriptPath)) throw err;
+  }
+}
+
+// Test seam: lets tests stand in for child_process.spawn without invoking PowerShell.
+export const rawPrintDeps = { spawn, cacheDir: rawPrintCacheDir };
+
 function sendRawToWindowsPrinter(printerName: string, data: Buffer): Promise<void> {
   return new Promise((resolve, reject) => {
     if (process.platform !== 'win32') {
@@ -135,27 +225,35 @@ function sendRawToWindowsPrinter(printerName: string, data: Buffer): Promise<voi
     const tmpDir = os.tmpdir();
     const id = crypto.randomBytes(6).toString('hex');
     const dataPath = path.join(tmpDir, `omnipos-print-${id}.bin`);
-    const scriptPath = path.join(tmpDir, `omnipos-print-${id}.ps1`);
+    let plan: RawPrintJobPlan | null = null;
 
     const cleanup = () => {
       try { fs.unlinkSync(dataPath); } catch {}
-      try { fs.unlinkSync(scriptPath); } catch {}
+      if (plan?.compilePath) { try { fs.unlinkSync(plan.compilePath); } catch {} }
+    };
+
+    const planIn = (cacheDir: string) => {
+      const hash = rawPrintHash();
+      const dllExists = fs.existsSync(path.join(cacheDir, `omnipos-rawprint-${hash}.dll`));
+      const p = planRawPrintJob({ printerName, dataPath, cacheDir, dllExists, id, hash });
+      ensureRawPrintScript(p.scriptPath, id);
+      return p;
     };
 
     try {
       fs.writeFileSync(dataPath, data);
-      fs.writeFileSync(scriptPath, RAW_PRINT_PS1, 'utf8');
+      try {
+        plan = planIn(rawPrintDeps.cacheDir());
+      } catch {
+        // App data folder not writable: keep printing, with the helper cached in the temp folder.
+        plan = planIn(tmpDir);
+      }
     } catch (err: any) {
       cleanup();
       return reject(err);
     }
 
-    const proc = spawn('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', scriptPath,
-      '-PrinterName', printerName,
-      '-DataPath', dataPath
-    ]);
+    const proc = rawPrintDeps.spawn('powershell.exe', plan.args);
 
     let stderr = '';
     let settled = false;
