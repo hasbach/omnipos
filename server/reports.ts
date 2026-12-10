@@ -15,6 +15,7 @@ import { db } from "./db.js";
 import { lineNet, globalDiscountAmount } from "./reports/sales.js";
 import { readProfitReport } from "./reports/profitQuery.js";
 import { REAL_MONEY_SQL } from "./paymentMethods.js";
+import { localDayRange, localDayRangeParams, utcFloor } from "./localDayRange.js";
 
 // ---------------------------------------------------------------------------
 // Small local helpers (deliberately NOT imported from routes.ts — that module imports this one,
@@ -87,7 +88,7 @@ const LINE_SELECT_LIVE = `
   FROM transaction_items ti
   JOIN transactions t ON t.id = ti.transaction_id
   JOIN products p ON p.id = ti.product_id
-  WHERE t.tenant_id = ? AND t.type IN ('sale','refund') AND date(t.created_at,'localtime') BETWEEN ? AND ?
+  WHERE t.tenant_id = ? AND t.type IN ('sale','refund') AND ${localDayRange('t.created_at')}
 `;
 
 const LINE_SELECT_ARCHIVED = `
@@ -100,14 +101,14 @@ const LINE_SELECT_ARCHIVED = `
   FROM archived_transaction_items ati
   JOIN archived_transactions at ON at.id = ati.transaction_id
   JOIN products p ON p.id = ati.product_id
-  WHERE at.tenant_id = ? AND at.type IN ('sale','refund') AND date(at.created_at,'localtime') BETWEEN ? AND ?
+  WHERE at.tenant_id = ? AND at.type IN ('sale','refund') AND ${localDayRange('at.created_at')}
 `;
 
 // Fetches every sale/refund line (live + archived) in range and returns them with the invoice's
 // global discount already allocated — the single source of truth every per-line report builds on.
 function computeAllocatedLines(tenantId: number, from: string, to: string): AllocatedLine[] {
   const rows = db.prepare(`${LINE_SELECT_LIVE} UNION ALL ${LINE_SELECT_ARCHIVED}`).all(
-    tenantId, from, to, tenantId, from, to
+    tenantId, ...localDayRangeParams(from, to), tenantId, ...localDayRangeParams(from, to)
   ) as RawLine[];
   return allocateLines(rows);
 }
@@ -185,8 +186,8 @@ function cashFlowTotals(tenantId: number, from: string, to: string, excludeSuppl
       UNION ALL
       SELECT type, amount, exchange_rate, category, reason, created_at FROM archived_cash_flow WHERE tenant_id = ?
     )
-    WHERE date(created_at,'localtime') BETWEEN ? AND ? AND COALESCE(category, 'other') != 'transfer'${supplierFilter}
-  `).get(tenantId, tenantId, from, to) as any;
+    WHERE ${localDayRange('created_at')} AND COALESCE(category, 'other') != 'transfer'${supplierFilter}
+  `).get(tenantId, tenantId, ...localDayRangeParams(from, to)) as any;
   return { cash_in: row.cash_in || 0, cash_out: row.cash_out || 0 };
 }
 
@@ -228,7 +229,7 @@ export function computeOutflowsReport(tenantId: number, from: string, to: string
     JOIN transactions t ON t.id = pay.transaction_id
     LEFT JOIN stakeholders s ON s.id = t.stakeholder_id
     WHERE t.tenant_id = ? AND t.type IN ('purchase','refund') AND pay.${REAL_MONEY_SQL}
-      AND date(pay.created_at,'localtime') BETWEEN ? AND ?${accFilterPay}
+      AND ${localDayRange('pay.created_at')}${accFilterPay}
     UNION ALL
     SELECT apay.id, at.id, at.type, apay.method, apay.currency,
            apay.amount, IFNULL(NULLIF(apay.exchange_rate, 0), 1),
@@ -239,8 +240,8 @@ export function computeOutflowsReport(tenantId: number, from: string, to: string
     JOIN archived_transactions at ON at.id = apay.transaction_id
     LEFT JOIN stakeholders s ON s.id = at.stakeholder_id
     WHERE at.tenant_id = ? AND at.type IN ('purchase','refund') AND apay.${REAL_MONEY_SQL}
-      AND date(apay.created_at,'localtime') BETWEEN ? AND ?${accFilterArchPay}
-  `).all(tenantId, from, to, ...accParam, tenantId, from, to, ...accParam) as any[];
+      AND ${localDayRange('apay.created_at')}${accFilterArchPay}
+  `).all(tenantId, ...localDayRangeParams(from, to), ...accParam, tenantId, ...localDayRangeParams(from, to), ...accParam) as any[];
 
   // 2. Cash-flow outflows (live + archived), excluding internal account transfers
   const cfRows = db.prepare(`
@@ -251,15 +252,15 @@ export function computeOutflowsReport(tenantId: number, from: string, to: string
            ${accColCf} as account_id, 0 as archived
     FROM cash_flow c
     WHERE c.tenant_id = ? AND c.type = 'out' AND COALESCE(c.category, 'other') != 'transfer'
-      AND date(c.created_at,'localtime') BETWEEN ? AND ?${accFilterCf}
+      AND ${localDayRange('c.created_at')}${accFilterCf}
     UNION ALL
     SELECT c.id, COALESCE(c.category, 'other'), c.counterparty, c.reason, c.currency, c.amount,
            IFNULL(NULLIF(c.exchange_rate, 0), 1), c.created_at, date(c.created_at,'localtime'),
            ${accColCf}, 1
     FROM archived_cash_flow c
     WHERE c.tenant_id = ? AND c.type = 'out' AND COALESCE(c.category, 'other') != 'transfer'
-      AND date(c.created_at,'localtime') BETWEEN ? AND ?${accFilterCf}
-  `).all(tenantId, from, to, ...accParam, tenantId, from, to, ...accParam) as any[];
+      AND ${localDayRange('c.created_at')}${accFilterCf}
+  `).all(tenantId, ...localDayRangeParams(from, to), ...accParam, tenantId, ...localDayRangeParams(from, to), ...accParam) as any[];
 
   const customCatNames = new Map<string, string>();
   try {
@@ -373,8 +374,8 @@ function purchasesTotal(tenantId: number, from: string, to: string): number {
       SELECT total_amount, created_at FROM transactions WHERE tenant_id = ? AND type = 'purchase'
       UNION ALL
       SELECT total_amount, created_at FROM archived_transactions WHERE tenant_id = ? AND type = 'purchase'
-    ) WHERE date(created_at,'localtime') BETWEEN ? AND ?
-  `).get(tenantId, tenantId, from, to) as any;
+    ) WHERE ${localDayRange('created_at')}
+  `).get(tenantId, tenantId, ...localDayRangeParams(from, to)) as any;
   return row.total || 0;
 }
 
@@ -386,14 +387,14 @@ function collectedOnSales(tenantId: number, from: string, to: string): number {
       SELECT pay.amount as amount, pay.exchange_rate as exchange_rate FROM payments pay
       JOIN transactions t ON t.id = pay.transaction_id
       WHERE t.tenant_id = ? AND t.type = 'sale' AND pay.${REAL_MONEY_SQL}
-        AND date(t.created_at,'localtime') BETWEEN ? AND ?
+        AND ${localDayRange('t.created_at')}
       UNION ALL
       SELECT apay.amount, apay.exchange_rate FROM archived_payments apay
       JOIN archived_transactions at ON at.id = apay.transaction_id
       WHERE at.tenant_id = ? AND at.type = 'sale' AND apay.${REAL_MONEY_SQL}
-        AND date(at.created_at,'localtime') BETWEEN ? AND ?
+        AND ${localDayRange('at.created_at')}
     )
-  `).get(tenantId, from, to, tenantId, from, to) as any;
+  `).get(tenantId, ...localDayRangeParams(from, to), tenantId, ...localDayRangeParams(from, to)) as any;
   return row.total || 0;
 }
 
@@ -407,14 +408,14 @@ function taxOnSales(tenantId: number, from: string, to: string): number {
   const txs = db.prepare(`
     SELECT t.total_amount, t.discount_type, t.discount_value, IFNULL(SUM(${lineExpr('ti')}), 0) as subtotal
     FROM transactions t LEFT JOIN transaction_items ti ON ti.transaction_id = t.id
-    WHERE t.tenant_id = ? AND t.type = 'sale' AND date(t.created_at,'localtime') BETWEEN ? AND ?
+    WHERE t.tenant_id = ? AND t.type = 'sale' AND ${localDayRange('t.created_at')}
     GROUP BY t.id
     UNION ALL
     SELECT t.total_amount, t.discount_type, t.discount_value, IFNULL(SUM(${lineExpr('ti')}), 0) as subtotal
     FROM archived_transactions t LEFT JOIN archived_transaction_items ti ON ti.transaction_id = t.id
-    WHERE t.tenant_id = ? AND t.type = 'sale' AND date(t.created_at,'localtime') BETWEEN ? AND ?
+    WHERE t.tenant_id = ? AND t.type = 'sale' AND ${localDayRange('t.created_at')}
     GROUP BY t.id
-  `).all(tenantId, from, to, tenantId, from, to) as any[];
+  `).all(tenantId, ...localDayRangeParams(from, to), tenantId, ...localDayRangeParams(from, to)) as any[];
   let tax = 0;
   for (const t of txs) {
     const afterDiscount = t.subtotal - globalDiscountAmount(t.subtotal, t.discount_type, t.discount_value);
@@ -457,11 +458,11 @@ function lowStockCount(tenantId: number): number {
 function saleTxSummary(tenantId: number, from: string, to: string): { sale_count: number; sales_gross: number } {
   const rows = db.prepare(`
     SELECT id, total_amount FROM transactions
-    WHERE tenant_id = ? AND type = 'sale' AND date(created_at,'localtime') BETWEEN ? AND ?
+    WHERE tenant_id = ? AND type = 'sale' AND ${localDayRange('created_at')}
     UNION ALL
     SELECT id, total_amount FROM archived_transactions
-    WHERE tenant_id = ? AND type = 'sale' AND date(created_at,'localtime') BETWEEN ? AND ?
-  `).all(tenantId, from, to, tenantId, from, to) as any[];
+    WHERE tenant_id = ? AND type = 'sale' AND ${localDayRange('created_at')}
+  `).all(tenantId, ...localDayRangeParams(from, to), tenantId, ...localDayRangeParams(from, to)) as any[];
   let sale_count = 0;
   for (const t of rows) {
     if (t.total_amount === 0) {
@@ -477,11 +478,11 @@ function saleTxSummary(tenantId: number, from: string, to: string): { sale_count
 function txCount(tenantId: number, from: string, to: string): number {
   const row = db.prepare(`
     SELECT COUNT(*) as c FROM (
-      SELECT id FROM transactions WHERE tenant_id = ? AND type IN ('sale','refund','purchase') AND date(created_at,'localtime') BETWEEN ? AND ?
+      SELECT id FROM transactions WHERE tenant_id = ? AND type IN ('sale','refund','purchase') AND ${localDayRange('created_at')}
       UNION ALL
-      SELECT id FROM archived_transactions WHERE tenant_id = ? AND type IN ('sale','refund','purchase') AND date(created_at,'localtime') BETWEEN ? AND ?
+      SELECT id FROM archived_transactions WHERE tenant_id = ? AND type IN ('sale','refund','purchase') AND ${localDayRange('created_at')}
     )
-  `).get(tenantId, from, to, tenantId, from, to) as any;
+  `).get(tenantId, ...localDayRangeParams(from, to), tenantId, ...localDayRangeParams(from, to)) as any;
   return row.c || 0;
 }
 
@@ -811,14 +812,14 @@ export function setupReportRoutes(app: any, authenticate: any) {
             SELECT t.stakeholder_id as stakeholder_id, pay.amount as amount, pay.exchange_rate as exchange_rate
             FROM payments pay JOIN transactions t ON t.id = pay.transaction_id
             WHERE t.tenant_id = ? AND t.type = 'sale' AND pay.method != 'credit' AND t.stakeholder_id IN (${placeholders})
-              AND date(t.created_at,'localtime') BETWEEN ? AND ?
+              AND ${localDayRange('t.created_at')}
             UNION ALL
             SELECT at.stakeholder_id, apay.amount, apay.exchange_rate
             FROM archived_payments apay JOIN archived_transactions at ON at.id = apay.transaction_id
             WHERE at.tenant_id = ? AND at.type = 'sale' AND apay.method != 'credit' AND at.stakeholder_id IN (${placeholders})
-              AND date(at.created_at,'localtime') BETWEEN ? AND ?
+              AND ${localDayRange('at.created_at')}
           ) GROUP BY stakeholder_id
-        `).all(tenantId, ...ids, from, to, tenantId, ...ids, from, to) as any[];
+        `).all(tenantId, ...ids, ...localDayRangeParams(from, to), tenantId, ...ids, ...localDayRangeParams(from, to)) as any[];
         for (const r of rows) paidByCustomer.set(r.stakeholder_id, r.paid || 0);
       }
 
@@ -900,15 +901,15 @@ export function setupReportRoutes(app: any, authenticate: any) {
         FROM (
           SELECT t.type as type, pay.method as method, pay.currency as currency, pay.amount as amount, pay.exchange_rate as exchange_rate
           FROM payments pay JOIN transactions t ON t.id = pay.transaction_id
-          WHERE t.tenant_id = ? AND t.type IN ('sale','purchase','refund') AND date(t.created_at,'localtime') BETWEEN ? AND ?
+          WHERE t.tenant_id = ? AND t.type IN ('sale','purchase','refund') AND ${localDayRange('t.created_at')}
           UNION ALL
           SELECT at.type, apay.method, apay.currency, apay.amount, apay.exchange_rate
           FROM archived_payments apay JOIN archived_transactions at ON at.id = apay.transaction_id
-          WHERE at.tenant_id = ? AND at.type IN ('sale','purchase','refund') AND date(at.created_at,'localtime') BETWEEN ? AND ?
+          WHERE at.tenant_id = ? AND at.type IN ('sale','purchase','refund') AND ${localDayRange('at.created_at')}
         )
         GROUP BY kind, method, currency
         ORDER BY kind, method, currency
-      `).all(tenantId, from, to, tenantId, from, to) as any[];
+      `).all(tenantId, ...localDayRangeParams(from, to), tenantId, ...localDayRangeParams(from, to)) as any[];
 
       res.json(rows.map((r) => ({ kind: r.kind, method: r.method, currency: r.currency, amount: round2(r.amount), amount_usd: round2(r.amount_usd), count: r.count })));
     } catch (err: any) {
@@ -923,11 +924,11 @@ export function setupReportRoutes(app: any, authenticate: any) {
 
       const txRows = db.prepare(`
         SELECT id, stakeholder_id, total_amount FROM transactions
-        WHERE tenant_id = ? AND type = 'purchase' AND stakeholder_id IS NOT NULL AND date(created_at,'localtime') BETWEEN ? AND ?
+        WHERE tenant_id = ? AND type = 'purchase' AND stakeholder_id IS NOT NULL AND ${localDayRange('created_at')}
         UNION ALL
         SELECT id, stakeholder_id, total_amount FROM archived_transactions
-        WHERE tenant_id = ? AND type = 'purchase' AND stakeholder_id IS NOT NULL AND date(created_at,'localtime') BETWEEN ? AND ?
-      `).all(tenantId, from, to, tenantId, from, to) as any[];
+        WHERE tenant_id = ? AND type = 'purchase' AND stakeholder_id IS NOT NULL AND ${localDayRange('created_at')}
+      `).all(tenantId, ...localDayRangeParams(from, to), tenantId, ...localDayRangeParams(from, to)) as any[];
 
       const bySupplier = new Map<number, { purchases: number; amount: number; ids: number[] }>();
       for (const t of txRows) {
@@ -955,14 +956,14 @@ export function setupReportRoutes(app: any, authenticate: any) {
             SELECT t.stakeholder_id as stakeholder_id, pay.amount as amount, pay.exchange_rate as exchange_rate
             FROM payments pay JOIN transactions t ON t.id = pay.transaction_id
             WHERE t.tenant_id = ? AND t.type = 'purchase' AND pay.method != 'credit' AND t.stakeholder_id IN (${placeholders})
-              AND date(t.created_at,'localtime') BETWEEN ? AND ?
+              AND ${localDayRange('t.created_at')}
             UNION ALL
             SELECT at.stakeholder_id, apay.amount, apay.exchange_rate
             FROM archived_payments apay JOIN archived_transactions at ON at.id = apay.transaction_id
             WHERE at.tenant_id = ? AND at.type = 'purchase' AND apay.method != 'credit' AND at.stakeholder_id IN (${placeholders})
-              AND date(at.created_at,'localtime') BETWEEN ? AND ?
+              AND ${localDayRange('at.created_at')}
           ) GROUP BY stakeholder_id
-        `).all(tenantId, ...ids, from, to, tenantId, ...ids, from, to) as any[];
+        `).all(tenantId, ...ids, ...localDayRangeParams(from, to), tenantId, ...ids, ...localDayRangeParams(from, to)) as any[];
         for (const r of rows) paidBySupplier.set(r.stakeholder_id, r.paid || 0);
       }
 
@@ -1054,13 +1055,13 @@ export function setupReportRoutes(app: any, authenticate: any) {
         SELECT product_id, SUM(quantity) as qty FROM (
           SELECT ti.product_id as product_id, ti.quantity as quantity FROM transaction_items ti
           JOIN transactions t ON t.id = ti.transaction_id
-          WHERE t.tenant_id = ? AND t.type = 'sale' AND date(t.created_at,'localtime') >= ?
+          WHERE t.tenant_id = ? AND t.type = 'sale' AND t.created_at >= ? AND date(t.created_at,'localtime') >= ?
           UNION ALL
           SELECT ati.product_id, ati.quantity FROM archived_transaction_items ati
           JOIN archived_transactions at ON at.id = ati.transaction_id
-          WHERE at.tenant_id = ? AND at.type = 'sale' AND date(at.created_at,'localtime') >= ?
+          WHERE at.tenant_id = ? AND at.type = 'sale' AND at.created_at >= ? AND date(at.created_at,'localtime') >= ?
         ) GROUP BY product_id
-      `).all(tenantId, since, tenantId, since) as any[];
+      `).all(tenantId, utcFloor(since), since, tenantId, utcFloor(since), since) as any[];
       const soldMap = new Map<number, number>();
       for (const r of soldRows) soldMap.set(r.product_id, r.qty || 0);
 

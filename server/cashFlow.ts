@@ -10,6 +10,7 @@ import { ValidationError, validationErrorBody } from "./errors.js";
 import { adjustStakeholderBaseline } from "./balance.js";
 import { effectiveLocalRate, isLocalCode } from "./localCurrency.js";
 import { ensureDefaultCashAccount, resolveAccountId } from "./cashAccounts.js";
+import { utcCeil, utcFloor } from "./localDayRange.js";
 import { randomBytes } from "node:crypto";
 
 export const CASH_FLOW_CATEGORIES = [
@@ -254,8 +255,9 @@ const UNION_SQL = `
 function whereFor(f: AnalyticsFilters, opts: { ignoreFrom?: boolean; ignoreTypeCategory?: boolean; drawerId?: number | null } = {}) {
   const parts: string[] = [];
   const params: Record<string, any> = {};
-  if (f.from && !opts.ignoreFrom) { parts.push("date(created_at, 'localtime') >= @from"); params.from = f.from; }
-  if (f.to) { parts.push("date(created_at, 'localtime') <= @to"); params.to = f.to; }
+  // The raw created_at bound (padded, see localDayRange.ts) lets the date filter use an index; the exact local-day test stays.
+  if (f.from && !opts.ignoreFrom) { parts.push("created_at >= @utc_from AND date(created_at, 'localtime') >= @from"); params.from = f.from; params.utc_from = utcFloor(f.from); }
+  if (f.to) { parts.push("created_at < @utc_to AND date(created_at, 'localtime') <= @to"); params.to = f.to; params.utc_to = utcCeil(f.to); }
   if (!opts.ignoreTypeCategory) {
     if (f.type) { parts.push("type = @type"); params.type = f.type; }
     if (f.category) { parts.push("category = @category"); params.category = f.category; }

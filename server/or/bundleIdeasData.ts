@@ -1,6 +1,7 @@
 import { db } from '../db.js';
 import { analyzeBaskets, type Basket, type BasketProduct } from './basketAnalysis.js';
 import { ValidationError } from '../errors.js';
+import { utcFloor } from '../localDayRange.js';
 
 export function readBundleIdeas(tenantId: number, query: Record<string, unknown>, now = new Date()) {
   const minSupport = Number(query.min_support ?? 3);
@@ -9,6 +10,7 @@ export function readBundleIdeas(tenantId: number, query: Record<string, unknown>
     throw new ValidationError('Invalid bundle analysis parameters.', 400);
   }
   const baskets = new Map<string, Basket>();
+  const since = new Date(now.getTime() - 90 * 86400000).toISOString();
   for (const [transactions, items, source] of [
     ['transactions', 'transaction_items', 'live'],
     ['archived_transactions', 'archived_transaction_items', 'archive'],
@@ -17,8 +19,8 @@ export function readBundleIdeas(tenantId: number, query: Record<string, unknown>
       SELECT t.id, t.created_at, i.product_id, i.quantity, i.bundle_id
       FROM ${transactions} t JOIN ${items} i ON i.transaction_id = t.id AND i.deleted_at IS NULL
       WHERE t.tenant_id = ? AND t.type = 'sale' AND t.status = 'completed' AND t.deleted_at IS NULL
-        AND julianday(t.created_at) >= julianday(?) AND julianday(t.created_at) <= julianday(?)
-    `).all(tenantId, new Date(now.getTime() - 90 * 86400000).toISOString(), now.toISOString()) as Array<{
+        AND t.created_at >= ? AND julianday(t.created_at) >= julianday(?) AND julianday(t.created_at) <= julianday(?)
+    `).all(tenantId, utcFloor(since.slice(0, 10)), since, now.toISOString()) as Array<{
       id: number; created_at: string; product_id: number; quantity: number; bundle_id: number | null;
     }>;
     for (const row of rows) {

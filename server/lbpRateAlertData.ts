@@ -26,7 +26,7 @@ export function ratePaymentShares(tenantId: number, localCode: string) {
     FROM ${payments} p JOIN ${transactions} t ON t.id = p.transaction_id
     WHERE t.tenant_id = @tenant AND t.deleted_at IS NULL AND p.deleted_at IS NULL
       AND t.type IN ('sale', 'refund', 'purchase') AND COALESCE(t.status, '') <> 'cancelled' AND p.${REAL_MONEY_SQL}
-      AND datetime(p.created_at) >= datetime('now', '-30 days') AND datetime(p.created_at) <= datetime('now')
+      AND p.created_at >= date('now', '-32 days') AND datetime(p.created_at) >= datetime('now', '-30 days') AND datetime(p.created_at) <= datetime('now')
     GROUP BY t.type, UPPER(p.currency)`);
   // Invoice payments plus later collections/payments and operating costs in the cash register.
   for (const table of ['cash_flow', 'archived_cash_flow']) branches.push(`
@@ -34,7 +34,7 @@ export function ratePaymentShares(tenantId: number, localCode: string) {
       SUM(amount / CASE WHEN UPPER(currency) = 'USD' THEN 1 ELSE NULLIF(exchange_rate, 0) END) AS usd
     FROM ${table} WHERE tenant_id = @tenant AND deleted_at IS NULL
       AND ((type = 'in' AND category = 'customer_collection') OR (type = 'out' AND category IN ('supplier_payment', 'expense')))
-      AND datetime(created_at) >= datetime('now', '-30 days') AND datetime(created_at) <= datetime('now')
+      AND created_at >= date('now', '-32 days') AND datetime(created_at) >= datetime('now', '-30 days') AND datetime(created_at) <= datetime('now')
     GROUP BY type, UPPER(currency)`);
   return paymentCurrencyShares(db.prepare(branches.join(' UNION ALL ')).all({ tenant: tenantId }) as any[], localCode);
 }

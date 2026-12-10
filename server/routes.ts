@@ -64,6 +64,7 @@ import {
 } from "./settlement.js";
 import { isValidPaymentMethod, isRealMoney } from "./paymentMethods.js";
 import { setExtraBarcodes } from "./barcodes.js";
+import { utcCeil, utcFloor } from "./localDayRange.js";
 import { loadBundleItemsByBundle, loadBundleItems, normalizeBundlePayload, saveBundleItems, clearBundleItems, isBundleComponent, expandBundleSale, bundleUnitCost } from "./bundles.js";
 
 // The super-admin's app-wide identity string ('hasbach') isn't a valid email, so Supabase Auth
@@ -2315,15 +2316,15 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     SELECT t.*, s.name as stakeholder_name, u.name as user_name
     FROM (
       SELECT ${TX_LIVE_COLUMNS} FROM transactions
-      WHERE date(created_at, 'localtime') = date(?) AND tenant_id = ? AND type != 'purchase'
+      WHERE created_at >= ? AND created_at < ? AND date(created_at, 'localtime') = date(?) AND tenant_id = ? AND type != 'purchase'
       UNION ALL
       SELECT ${TX_ARCHIVED_COLUMNS} FROM archived_transactions
-      WHERE date(created_at, 'localtime') = date(?) AND tenant_id = ? AND type != 'purchase'
+      WHERE created_at >= ? AND created_at < ? AND date(created_at, 'localtime') = date(?) AND tenant_id = ? AND type != 'purchase'
     ) t
     LEFT JOIN stakeholders s ON t.stakeholder_id = s.id
     LEFT JOIN users u ON t.user_id = u.id
     ORDER BY t.created_at DESC
-  `).all(targetDate, tenantId, targetDate, tenantId);
+  `).all(utcFloor(targetDate), utcCeil(targetDate), targetDate, tenantId, utcFloor(targetDate), utcCeil(targetDate), targetDate, tenantId);
 
     res.json(transactions);
   });
@@ -2346,12 +2347,12 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       filterParams.push(stakeholder_id);
     }
     if (date_from) {
-      filter += " AND date(created_at, 'localtime') >= date(?)";
-      filterParams.push(date_from);
+      filter += " AND created_at >= ? AND date(created_at, 'localtime') >= date(?)";
+      filterParams.push(utcFloor(date_from), date_from);
     }
     if (date_to) {
-      filter += " AND date(created_at, 'localtime') <= date(?)";
-      filterParams.push(date_to);
+      filter += " AND created_at < ? AND date(created_at, 'localtime') <= date(?)";
+      filterParams.push(utcCeil(date_to), date_to);
     }
 
     if (req.query.q) {
@@ -2610,14 +2611,14 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     SELECT method, SUM(amount) as total, SUM(amount / exchange_rate) as total_usd FROM (
       SELECT p.method, p.amount, p.exchange_rate, p.created_at
       FROM payments p JOIN transactions t ON p.transaction_id = t.id
-      WHERE t.tenant_id = ? AND t.type = 'sale' AND date(p.created_at, 'localtime') = ?
+      WHERE t.tenant_id = ? AND t.type = 'sale' AND p.created_at >= ? AND p.created_at < ? AND date(p.created_at, 'localtime') = ?
       UNION ALL
       SELECT p.method, p.amount, p.exchange_rate, p.created_at
       FROM archived_payments p JOIN archived_transactions t ON p.transaction_id = t.id
-      WHERE t.tenant_id = ? AND t.type = 'sale' AND date(p.created_at, 'localtime') = ?
+      WHERE t.tenant_id = ? AND t.type = 'sale' AND p.created_at >= ? AND p.created_at < ? AND date(p.created_at, 'localtime') = ?
     )
     GROUP BY method
-  `).all(tenantId, date, tenantId, date);
+  `).all(tenantId, utcFloor(date), utcCeil(date), date, tenantId, utcFloor(date), utcCeil(date), date);
     res.json(sales);
   });
 
@@ -2627,13 +2628,13 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     const sales = db.prepare(`
     SELECT s.name as customer, SUM(t.total_amount) as total
     FROM (
-      SELECT stakeholder_id, total_amount FROM transactions WHERE tenant_id = ? AND type = 'sale' AND date(created_at, 'localtime') = ?
+      SELECT stakeholder_id, total_amount FROM transactions WHERE tenant_id = ? AND type = 'sale' AND created_at >= ? AND created_at < ? AND date(created_at, 'localtime') = ?
       UNION ALL
-      SELECT stakeholder_id, total_amount FROM archived_transactions WHERE tenant_id = ? AND type = 'sale' AND date(created_at, 'localtime') = ?
+      SELECT stakeholder_id, total_amount FROM archived_transactions WHERE tenant_id = ? AND type = 'sale' AND created_at >= ? AND created_at < ? AND date(created_at, 'localtime') = ?
     ) t
     JOIN stakeholders s ON t.stakeholder_id = s.id
     GROUP BY s.id
-  `).all(tenantId, date, tenantId, date);
+  `).all(tenantId, utcFloor(date), utcCeil(date), date, tenantId, utcFloor(date), utcCeil(date), date);
     res.json(sales);
   });
 
@@ -2700,8 +2701,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       const params: any[] = [];
       if (stakeholderId) { sql += " AND t.stakeholder_id = ?"; params.push(stakeholderId); }
       if (type) { sql += " AND t.type = ?"; params.push(type); }
-      if (fromDate) { sql += " AND date(t.created_at, 'localtime') >= date(?)"; params.push(fromDate); }
-      if (toDate) { sql += " AND date(t.created_at, 'localtime') <= date(?)"; params.push(toDate); }
+      if (fromDate) { sql += " AND t.created_at >= ? AND date(t.created_at, 'localtime') >= date(?)"; params.push(utcFloor(fromDate), fromDate); }
+      if (toDate) { sql += " AND t.created_at < ? AND date(t.created_at, 'localtime') <= date(?)"; params.push(utcCeil(toDate), toDate); }
       if (invoiceNumber) { sql += " AND t.id = ?"; params.push(invoiceNumber); }
       if (productId) {
         sql += ` AND t.id IN (SELECT transaction_id FROM ${itemsTable} WHERE product_id = ?)`;
@@ -2910,8 +2911,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       UNION ALL
       SELECT type, total_amount, created_at FROM archived_transactions WHERE tenant_id = ?
     )
-    WHERE strftime('%Y', created_at, 'localtime') = ?
-  `).get(tenantId, tenantId, String(year)) as any;
+    WHERE created_at >= ? AND created_at < ? AND strftime('%Y', created_at, 'localtime') = ?
+  `).get(tenantId, tenantId, utcFloor(`${year}-01-01`), utcCeil(`${year}-12-31`), String(year)) as any;
 
     const totalSales = totals?.sales || 0;
     const totalPurchases = totals?.purchases || 0;
@@ -2954,8 +2955,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       WHERE t.tenant_id = ? AND t.type = 'purchase'`;
       const params: any[] = [tenantId];
       if (supplier_id) { sql += " AND t.stakeholder_id = ?"; params.push(supplier_id); }
-      if (from) { sql += " AND date(t.created_at, 'localtime') >= date(?)"; params.push(from); }
-      if (to) { sql += " AND date(t.created_at, 'localtime') <= date(?)"; params.push(to); }
+      if (from) { sql += " AND t.created_at >= ? AND date(t.created_at, 'localtime') >= date(?)"; params.push(utcFloor(from), from); }
+      if (to) { sql += " AND t.created_at < ? AND date(t.created_at, 'localtime') <= date(?)"; params.push(utcCeil(to), to); }
       if (search) { sql += " AND (s.name LIKE ? OR t.reference LIKE ? OR CAST(t.id AS TEXT) = ?)"; params.push(`%${search}%`, `%${search}%`, String(search)); }
       // paid / unpaid is filtered after applyLaterPayments (supplier payments made later count too).
       return { sql, params };

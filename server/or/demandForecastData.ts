@@ -1,6 +1,7 @@
 import { db } from '../db.js';
 import { ValidationError } from '../errors.js';
 import { localDateIso } from './coreBridge.js';
+import { utcCeil, utcFloor } from '../localDayRange.js';
 import { backtestDemand, defaultForecastConfig, demandDate, forecastDemand, wape, type DailySale, type ForecastConfig } from './demandForecast.js';
 
 export function readForecastConfig(tenantId: number): ForecastConfig {
@@ -22,17 +23,18 @@ export function saveForecastConfig(tenantId: number, input: any) {
   return config;
 }
 function salesHistory(tenantId: number, today: string, days: number) {
+  const raw = [utcFloor(demandDate(today, -days)), utcCeil(today)]; // padded created_at range, index-usable (localDayRange.ts)
   const rows = db.prepare(`SELECT product_id AS product_id, sale_day AS sale_day, SUM(qty) AS units FROM (
     SELECT ti.product_id AS product_id, date(t.created_at, 'localtime') AS sale_day, ti.quantity AS qty
     FROM transaction_items ti JOIN transactions t ON t.id = ti.transaction_id
     WHERE t.tenant_id = ? AND t.type = 'sale' AND t.deleted_at IS NULL
-      AND date(t.created_at, 'localtime') >= ? AND date(t.created_at, 'localtime') < ?
+      AND t.created_at >= ? AND t.created_at < ? AND date(t.created_at, 'localtime') >= ? AND date(t.created_at, 'localtime') < ?
     UNION ALL
     SELECT ti.product_id AS product_id, date(t.created_at, 'localtime') AS sale_day, ti.quantity AS qty
     FROM archived_transaction_items ti JOIN archived_transactions t ON t.id = ti.transaction_id
     WHERE t.tenant_id = ? AND t.type = 'sale'
-      AND date(t.created_at, 'localtime') >= ? AND date(t.created_at, 'localtime') < ?
-  ) GROUP BY product_id, sale_day`).all(tenantId, demandDate(today, -days), today, tenantId, demandDate(today, -days), today) as any[];
+      AND t.created_at >= ? AND t.created_at < ? AND date(t.created_at, 'localtime') >= ? AND date(t.created_at, 'localtime') < ?
+  ) GROUP BY product_id, sale_day`).all(tenantId, ...raw, demandDate(today, -days), today, tenantId, ...raw, demandDate(today, -days), today) as any[];
   const grouped = new Map<number, DailySale[]>();
   for (const row of rows) {
     let list = grouped.get(row.product_id);

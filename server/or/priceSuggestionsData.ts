@@ -20,7 +20,7 @@ export function loadPriceSuggestions(tenant: number) {
     FROM ${tx} t JOIN ${items} i ON i.transaction_id = t.id
     WHERE t.tenant_id = @tenant AND t.type = 'sale' AND t.status = 'completed' AND t.deleted_at IS NULL
       AND i.deleted_at IS NULL AND i.quantity > 0 AND i.bundle_id IS NULL
-      AND date(t.created_at, 'localtime') >= date('now', 'localtime', '-365 days')
+      AND t.created_at >= date('now', '-368 days') AND date(t.created_at, 'localtime') >= date('now', 'localtime', '-365 days')
       AND date(t.created_at, 'localtime') < date('now', 'localtime')`;
   const rows = db.prepare(`SELECT product_id, day, SUM(units) AS units, SUM(net) / SUM(units) AS price FROM (
     ${branch('transactions', 'transaction_items')} UNION ALL ${branch('archived_transactions', 'archived_transaction_items')}
