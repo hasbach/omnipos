@@ -3,6 +3,7 @@ import { Button, DataTable, Field, Modal, NumberInput, Select, useToast } from '
 import { api } from '../../lib/api';
 import { useI18n } from '../../intl/index';
 import { usePermissions } from '../../lib/usePermissions';
+import { isLbpReviewSyncEvent, LBP_REVIEW_SYNC_DEBOUNCE_MS } from './lbpReviewSync';
 
 interface Review {
   local: { rate: number; code: string } | null;
@@ -34,16 +35,34 @@ export function LbpPriceReview({ refreshKey }: { refreshKey?: unknown }) {
   }, [party, allowed]);
   useEffect(() => { void load(); }, [load, refreshKey]);
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending = false;
+    const run = () => {
+      timer = undefined;
+      // Hidden window: reload once it is shown again instead of re-running the report in the background.
+      if (document.hidden) { pending = true; return; }
+      pending = false;
+      void load();
+    };
     const refresh = (event: Event) => {
       const id = (event as CustomEvent).detail;
       if (typeof id === 'number' && (id > 0 ? String(id) : '') !== party) { setParty(id > 0 ? String(id) : ''); return; }
       void load();
     };
+    const sync = (event: Event) => {
+      if (!isLbpReviewSyncEvent((event as CustomEvent).detail)) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(run, LBP_REVIEW_SYNC_DEBOUNCE_MS);
+    };
+    const visible = () => { if (pending && !document.hidden) run(); };
     window.addEventListener('lbp-rate-changed', refresh);
-    window.addEventListener('pos-sync', refresh);
+    window.addEventListener('pos-sync', sync);
+    document.addEventListener('visibilitychange', visible);
     return () => {
+      if (timer) clearTimeout(timer);
       window.removeEventListener('lbp-rate-changed', refresh);
-      window.removeEventListener('pos-sync', refresh);
+      window.removeEventListener('pos-sync', sync);
+      document.removeEventListener('visibilitychange', visible);
     };
   }, [load]);
   if (!allowed) return null;
