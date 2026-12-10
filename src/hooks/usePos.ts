@@ -24,6 +24,7 @@ import { formatDateTime, partyDisplayName, discountLabel } from '../lib/format';
 import { orderLocal, formatLocal, effectiveLocalCurrency } from '../lib/orderTotals';
 import { findExactBarcodeMatches } from '../lib/productSearch';
 import { beep, installBeepUnlock, setBeepEnabled } from '../lib/beep';
+import { createCoalescedRefresh, applyStockPatch, type StockPatch } from '../lib/posRefresh';
 
 export const CURRENCIES = [
   { code: 'USD', symbol: '$', rate: 1 },
@@ -86,7 +87,6 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
   }, [stakeholders, selectedStakeholder, walkInId]);
   const [barcodeInput, setBarcodeInput] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
-  const [recentTransactions, setRecentTransactions] = useState<any[]>([]);
   // Currencies configured by this tenant in Settings (with symbol/rate/is_default). Starts as the
   // built-in fallback and is replaced once /api/currencies loads. Rates stay relative to USD (the
   // internal accounting base), so all the totalUSD math below is unchanged.
@@ -449,6 +449,38 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
     } catch { /* storage unavailable */ }
   }, [tabsStorageKey, saleTabsHydrated, saleTabs, activeTabId, cart, selectedStakeholder, globalDiscount, payments, priceLevel]);
 
+  // Post-sale refreshes. A sale used to reload products, stakeholders and users twice on the selling
+  // register (its own fetchData plus the WS events it broadcasts). These shared, coalesced refreshes
+  // collapse the local and WS triggers into one request each.
+  // Stock deltas received while a full product load is in flight; re-applied on top of its result,
+  // which may have been read before those changes were committed.
+  const lateStockRef = useRef<Map<number, StockPatch> | null>(null);
+  const productsRefresh = useMemo(() => createCoalescedRefresh(async () => {
+    lateStockRef.current = new Map();
+    try {
+      const res = await fetch('/api/products');
+      if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+      const list = await res.json();
+      if (!Array.isArray(list)) return;
+      const late = lateStockRef.current;
+      setProducts(late && late.size ? applyStockPatch(list, [...late.values()]) : list);
+    } finally {
+      lateStockRef.current = null;
+    }
+  }), []);
+  const stakeholdersRefresh = useMemo(() => createCoalescedRefresh(async () => {
+    const res = await fetch('/api/stakeholders');
+    if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+    const list = await res.json();
+    if (Array.isArray(list)) setStakeholders(list);
+  }), []);
+  useEffect(() => () => { productsRefresh.cancel(); stakeholdersRefresh.cancel(); }, [productsRefresh, stakeholdersRefresh]);
+  // After a local stock-changing write: the server's PRODUCTS_UPDATED event carries the new stock, so
+  // only reload the catalog when that event can't arrive (socket down).
+  const refreshProductsUnlessLive = useCallback(() => {
+    if (socketRef.current?.readyState !== WebSocket.OPEN) productsRefresh.schedule();
+  }, [productsRefresh]);
+
   useEffect(() => {
     if (!tenant) return;
 
@@ -471,35 +503,28 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
         const data = JSON.parse(event.data);
         console.log('Sync Event:', data.type);
 
-        const safeFetch = (url: string, callback: (data: any) => void) => {
-          fetch(url)
-            .then(res => {
-              if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
-              const contentType = res.headers.get("content-type");
-              if (!contentType || !contentType.includes("application/json")) {
-                throw new TypeError("Oops, we haven't got JSON!");
-              }
-              return res.json();
-            })
-            .then(callback)
-            .catch(err => console.error(`Fetch error for ${url}:`, err));
-        };
-
         switch (data.type) {
           case 'ORDERS_UPDATED':
             window.dispatchEvent(new CustomEvent('pos-sync', { detail: data }));
             break;
           case 'PRODUCTS_UPDATED':
-            safeFetch('/api/products', setProducts);
+            if (Array.isArray(data.stock)) {
+              // Stock/cost change (sale, refund, purchase, deleted invoice, stock correction): patch in place.
+              const patches = data.stock as StockPatch[];
+              const late = lateStockRef.current;
+              if (late) for (const p of patches) late.set(Number(p.id), p);
+              setProducts(prev => applyStockPatch(prev, patches));
+            } else {
+              productsRefresh.schedule();
+            }
             break;
           case 'TRANSACTIONS_UPDATED':
-            safeFetch('/api/transactions/recent', setRecentTransactions);
             // Every sale/refund/edit changes a customer's derived balance — refresh them too, or the
             // cart's "previous balance" and the store-credit amount go stale.
-            safeFetch('/api/stakeholders', setStakeholders);
+            stakeholdersRefresh.schedule();
             break;
           case 'STAKEHOLDERS_UPDATED':
-            safeFetch('/api/stakeholders', setStakeholders);
+            stakeholdersRefresh.schedule();
             break;
           case 'SETTINGS_UPDATED':
             fetchSettings();
@@ -797,7 +822,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
         fetchDailyHistory();
         // A refund kept on account changes the customer's balance (store credit) — reload it now so
         // the next sale shows the right "previous balance" and can use the credit.
-        fetch('/api/stakeholders').then(r => r.ok ? r.json() : null).then(d => { if (Array.isArray(d)) setStakeholders(d); }).catch(() => {});
+        stakeholdersRefresh.schedule();
         toast.success(t('pos_refund_success', 'Refund processed successfully.'));
       } else {
         const err = await res.json().catch(() => ({}));
@@ -813,16 +838,14 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
 
   const fetchData = useCallback(async () => {
     try {
-      const [pRes, sRes, tRes, uRes] = await Promise.all([
+      const [pRes, sRes, uRes] = await Promise.all([
         fetch('/api/products'),
         fetch('/api/stakeholders'),
-        fetch('/api/transactions/recent'),
         fetch('/api/users')
       ]);
 
       if (pRes.ok) setProducts(await pRes.json());
       if (sRes.ok) setStakeholders(await sRes.json());
-      if (tRes.ok) setRecentTransactions(await tRes.json());
       if (uRes.ok) {
         const userData = await uRes.json();
         setUsers(userData);
@@ -1415,7 +1438,8 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
         setPayments([]); // Reset split payments
         setPaymentMethod('cash'); // Don't carry credit/card into the next sale
         setSelectedStakeholder(walkInId); // Reset to Walk-in default customer
-        fetchData();
+        stakeholdersRefresh.schedule(); // the sale changed the customer's balance
+        refreshProductsUnlessLive(); // new stock arrives with the sale's PRODUCTS_UPDATED event
 
         if (showReceiptDialog) {
           setLastTransaction({
@@ -1472,7 +1496,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
     } finally {
       setIsProcessing(false);
     }
-  }, [allowBelowCost, selectedStakeholder, selectedStakeholderObj, creditLimit, cart, totalUSD, globalDiscount, fetchData, setShowCheckout, currentUser, showReceiptDialog, terminalId, priceLevel, confirm, t, toast]);
+  }, [allowBelowCost, selectedStakeholder, selectedStakeholderObj, creditLimit, cart, totalUSD, globalDiscount, stakeholdersRefresh, refreshProductsUnlessLive, setShowCheckout, currentUser, showReceiptDialog, terminalId, priceLevel, confirm, t, toast]);
 
   const handleQuickCash = useCallback(() => {
     if (cart.length > 0 && !isProcessing) {
@@ -1724,7 +1748,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
       });
       if (res.ok) {
         setShowDebtModal(false);
-        fetchData(); // Refresh stakeholders balance
+        stakeholdersRefresh.schedule(); // Refresh stakeholders balance
         toast.success(t('pos_debt_received', 'Payment received successfully.'));
       } else {
         toast.error(t('pos_debt_failed', 'Failed to process payment.'));
@@ -1759,8 +1783,6 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
     setBarcodeInput,
     isProcessing,
     setIsProcessing,
-    recentTransactions,
-    setRecentTransactions,
     currencies,
     selectedCurrency,
     setSelectedCurrency,
