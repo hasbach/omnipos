@@ -24,6 +24,9 @@ export let db: any;
 try {
   db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
+  // ~32 MB page cache (the default is ~2 MB) and in-memory temp B-trees for big report sorts/groupings.
+  db.pragma("cache_size = -32000");
+  db.pragma("temp_store = MEMORY");
   console.log("Database connected successfully");
 } catch (err: any) {
   console.error(`Database initialization error: ${err.message}`);
@@ -536,6 +539,19 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_tx_stakeholder ON transactions(stakeholder_id);
   CREATE INDEX IF NOT EXISTS idx_atx_stakeholder ON archived_transactions(stakeholder_id);
 `);
+// Lookup indexes: the importer's barcode / case-insensitive name matching (the expression index serves
+// `LOWER(name) = LOWER(?)` unchanged) and created_at ranges on cash_flow / payments in reports. One
+// statement per try so an odd legacy schema can't stop the others (or startup).
+for (const sql of [
+  "CREATE INDEX IF NOT EXISTS idx_products_tenant_barcode ON products(tenant_id, barcode)",
+  "CREATE INDEX IF NOT EXISTS idx_products_tenant_lower_name ON products(tenant_id, LOWER(name))",
+  "CREATE INDEX IF NOT EXISTS idx_cf_tenant_created ON cash_flow(tenant_id, created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_acf_tenant_created ON archived_cash_flow(tenant_id, created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_pay_created ON payments(created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_apay_created ON archived_payments(created_at)",
+]) {
+  try { db.exec(sql); } catch (e) { console.error(e); }
+}
 
 // Settlement detail (docs/plans/2026-09-29-settlement-detail.md): a daily_report becomes the full
 // record of one End-of-Day close (snapshot + counted cash per currency), the archived rows point
@@ -1041,6 +1057,9 @@ for (const table of allTables) {
   if (!colNames.includes('global_id')) {
     try { db.exec(`ALTER TABLE ${table.name} ADD COLUMN global_id TEXT`); } catch (e) {}
   }
+  // Sync push marks, pull upserts, tombstone checks and FK translation all look rows up by global_id.
+  // Deliberately NOT unique: legacy duplicate global_ids would otherwise make startup fail.
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_${table.name}_global_id ON ${table.name}(global_id)`); } catch (e) { console.error(e); }
   if (!colNames.includes('created_at')) {
     try { db.exec(`ALTER TABLE ${table.name} ADD COLUMN created_at DATETIME DEFAULT CURRENT_TIMESTAMP`); } catch (e) { console.error(e); }
   }
@@ -1363,6 +1382,10 @@ db.exec(`
     PRIMARY KEY (tenant_id, supplier_id, normalized_item_name)
   );
 `);
+
+// Refresh planner statistics once the schema/migrations are done (0x10002 also analyzes tables never
+// analyzed before; analysis_limit bounds the work so a big database doesn't slow startup).
+try { db.exec("PRAGMA analysis_limit = 1000; PRAGMA optimize = 0x10002;"); } catch (e) { console.error(e); }
 
 // Seed data if empty
 const tenantCount = db.prepare("SELECT COUNT(*) as count FROM tenants").get() as { count: number };

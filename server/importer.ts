@@ -241,21 +241,27 @@ interface ProductPlanRow {
   presentFields?: Set<string>;
 }
 
-function findProductByBarcode(tenantId: number, barcode: string): any {
-  const byPrimary = db.prepare("SELECT * FROM products WHERE tenant_id = ? AND barcode = ?").get(tenantId, barcode);
-  if (byPrimary) return byPrimary;
-  return db
-    .prepare(
-      "SELECT p.* FROM product_barcodes pb JOIN products p ON p.id = pb.product_id WHERE pb.barcode = ? AND p.tenant_id = ? AND pb.deleted_at IS NULL"
-    )
-    .get(barcode, tenantId);
-}
-
-// A live unit-of-measure (pack/carton) row holding this barcode in the tenant, or undefined.
-function findUnitByBarcode(tenantId: number, barcode: string): any {
-  return db
-    .prepare("SELECT * FROM product_units WHERE tenant_id = ? AND barcode = ? AND deleted_at IS NULL")
-    .get(tenantId, barcode);
+// The planner's matching lookups, prepared once per plan instead of once per row (a large file runs
+// tens of thousands of them). Backed by idx_products_tenant_barcode / idx_products_tenant_lower_name.
+function productLookups(tenantId: number) {
+  const byPrimary = db.prepare("SELECT * FROM products WHERE tenant_id = ? AND barcode = ?");
+  const byExtra = db.prepare(
+    "SELECT p.* FROM product_barcodes pb JOIN products p ON p.id = pb.product_id WHERE pb.barcode = ? AND p.tenant_id = ? AND pb.deleted_at IS NULL"
+  );
+  const unitByBarcode = db.prepare("SELECT * FROM product_units WHERE tenant_id = ? AND barcode = ? AND deleted_at IS NULL");
+  const byName = db.prepare("SELECT * FROM products WHERE tenant_id = ? AND LOWER(name) = LOWER(?)");
+  return {
+    productByBarcode(barcode: string): any {
+      return byPrimary.get(tenantId, barcode) || byExtra.get(barcode, tenantId);
+    },
+    // A live unit-of-measure (pack/carton) row holding this barcode in the tenant, or undefined.
+    unitByBarcode(barcode: string): any {
+      return unitByBarcode.get(tenantId, barcode);
+    },
+    productByName(name: string): any {
+      return byName.get(tenantId, name);
+    },
+  };
 }
 
 // package_price / units_per_package also maintain a unit named "Pack" (a live unit of the same factor
@@ -282,12 +288,6 @@ function upsertPackUnit(tenantId: number, productId: number, barcode: string | n
   }
 }
 
-function findProductByName(tenantId: number, name: string): any {
-  return db
-    .prepare("SELECT * FROM products WHERE tenant_id = ? AND LOWER(name) = LOWER(?)")
-    .get(tenantId, name);
-}
-
 const NUMERIC_PRODUCT_FIELDS: Array<[string, string]> = [
   ["cost", "cost"],
   ["price", "price"],
@@ -309,6 +309,7 @@ function planProducts(tenantId: number, rows: any[], mode: Mode): ImportBody {
 
   const seenBarcodes = new Map<string, number>(); // barcode -> row #
   const seenNames = new Map<string, number>(); // lowercased name -> row # (only for barcode-less rows)
+  const lookup = productLookups(tenantId);
 
   let created = 0, updated = 0, skipped = 0;
 
@@ -383,13 +384,14 @@ function planProducts(tenantId: number, rows: any[], mode: Mode): ImportBody {
 
     // --- matching --------------------------------------------------------
     let existing: any = null;
+    let matchedBarcode: string | null = null;
     if (allBarcodes.length > 0) {
       for (const bc of allBarcodes) {
-        const found = findProductByBarcode(tenantId, bc);
-        if (found) { existing = found; break; }
+        const found = lookup.productByBarcode(bc);
+        if (found) { existing = found; matchedBarcode = bc; break; }
       }
     } else {
-      existing = findProductByName(tenantId, name);
+      existing = lookup.productByName(name);
     }
 
     // Creating a product needs a name and a retail price; updating one (matched above) needs neither.
@@ -401,14 +403,15 @@ function planProducts(tenantId: number, rows: any[], mode: Mode): ImportBody {
     // --- barcode conflicts -------------------------------------------------
     let barcodeTaken = false;
     for (const bc of allBarcodes) {
-      const owner = findProductByBarcode(tenantId, bc);
+      // The barcode that matched `existing` is owned by it by definition: don't look it up again.
+      const owner = bc === matchedBarcode ? existing : lookup.productByBarcode(bc);
       if (owner && (!existing || owner.id !== existing.id)) {
         errorOut(`Barcode "${bc}" is already used by another product.`, "BARCODE_TAKEN", "barcode");
         barcodeTaken = true;
         break;
       }
       // A pack/carton barcode can never double as a product barcode.
-      if (findUnitByBarcode(tenantId, bc)) {
+      if (lookup.unitByBarcode(bc)) {
         errorOut(`Barcode "${bc}" is already used by a pack/carton unit.`, "BARCODE_TAKEN", "barcode");
         barcodeTaken = true;
         break;
@@ -421,10 +424,10 @@ function planProducts(tenantId: number, rows: any[], mode: Mode): ImportBody {
     if (packBarcode) {
       const packKey = packBarcode.toLowerCase();
       if (seenBarcodes.has(packKey)) { errorOut(`Barcode "${packBarcode}" is duplicated in this file (row ${seenBarcodes.get(packKey)}).`, "DUPLICATE_IN_FILE", "package_barcode"); continue; }
-      if (allBarcodes.some((b) => b.toLowerCase() === packKey) || findProductByBarcode(tenantId, packBarcode)) {
+      if (allBarcodes.some((b) => b.toLowerCase() === packKey) || lookup.productByBarcode(packBarcode)) {
         errorOut(`Barcode "${packBarcode}" is already used by a product.`, "BARCODE_TAKEN", "package_barcode"); continue;
       }
-      const unitOwner = findUnitByBarcode(tenantId, packBarcode);
+      const unitOwner = lookup.unitByBarcode(packBarcode);
       if (unitOwner && !(existing && unitOwner.product_id === existing.id && Math.abs(unitOwner.factor - unitsPerPackage) < 1e-9)) {
         errorOut(`Barcode "${packBarcode}" is already used by another pack/carton unit.`, "BARCODE_TAKEN", "package_barcode"); continue;
       }

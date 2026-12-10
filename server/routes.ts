@@ -857,6 +857,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       // The tombstones just written stay "unpurged" even when the purge above succeeded: a row pushed
       // between that purge and settleData() would otherwise survive in the cloud. The sync engine's
       // next cycle re-deletes them by global_id (idempotent, one cheap request) and marks them purged.
+      // A day of rows just moved into the archive tables: refresh the planner statistics.
+      try { db.pragma("optimize"); } catch (e) { console.error(e); }
 
       logAction(
         tenantId,
