@@ -509,7 +509,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
             break;
           case 'PRODUCTS_UPDATED':
             if (Array.isArray(data.stock)) {
-              // Stock-only change (sale, refund, deleted invoice, stock correction): patch in place.
+              // Stock/cost change (sale, refund, purchase, deleted invoice, stock correction): patch in place.
               const patches = data.stock as StockPatch[];
               const late = lateStockRef.current;
               if (late) for (const p of patches) late.set(Number(p.id), p);

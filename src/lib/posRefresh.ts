@@ -1,7 +1,7 @@
 // POS data refresh helpers (see usePos): collapse the burst of refreshes one sale triggers, and
 // apply the stock deltas a PRODUCTS_UPDATED event carries instead of re-downloading the catalog.
 
-export interface StockPatch { id: number; stock: number; updated_at?: string | null }
+export interface StockPatch { id: number; stock: number; cost?: number | null; cost_lbp?: number | null; updated_at?: string | null }
 
 // A refresh that runs `load` at most once per burst: calls within `delayMs` of each other collapse
 // into one trailing run, and a call made while a load is in flight queues exactly one more run after
@@ -35,7 +35,7 @@ export function createCoalescedRefresh(load: () => Promise<void>, delayMs = 300)
   return { schedule, cancel };
 }
 
-// Patches each listed product's stock (and updated_at) in place. Returns the same array when no
+// Patches each listed product's stock (and cost, cost_lbp, updated_at when sent) in place. Returns the same array when no
 // listed product is present, so React skips the re-render.
 export function applyStockPatch<T extends { id: number }>(products: T[], patches: StockPatch[]): T[] {
   if (!patches.length) return products;
@@ -45,7 +45,13 @@ export function applyStockPatch<T extends { id: number }>(products: T[], patches
     const patch = byId.get(Number(p.id));
     if (!patch) return p;
     changed = true;
-    return { ...p, stock: patch.stock, ...(patch.updated_at !== undefined ? { updated_at: patch.updated_at } : {}) };
+    return {
+      ...p,
+      stock: patch.stock,
+      ...(patch.cost !== undefined ? { cost: patch.cost } : {}),
+      ...(patch.cost_lbp !== undefined ? { cost_lbp: patch.cost_lbp } : {}),
+      ...(patch.updated_at !== undefined ? { updated_at: patch.updated_at } : {}),
+    };
   });
   return changed ? next : products;
 }

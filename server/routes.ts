@@ -980,13 +980,14 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
 
   // Post-commit stock of the given products, sent with PRODUCTS_UPDATED so registers patch those rows
   // in place instead of re-downloading the whole catalog after every sale or stock correction.
-  // Events without this payload still mean "refetch everything".
-  function stockSnapshot(tenantId: number, productIds: Iterable<number>): Array<{ id: number; stock: number; updated_at: string | null }> {
+  // Cost columns ride along because a purchase (or deleting one) re-blends the product's WAC, and the
+  // POS below-cost check reads them. Events without this payload still mean "refetch everything".
+  function stockSnapshot(tenantId: number, productIds: Iterable<number>): Array<{ id: number; stock: number; cost: number | null; cost_lbp: number | null; updated_at: string | null }> {
     const ids = [...new Set([...productIds].map(Number).filter(Number.isFinite))];
     const rows: any[] = [];
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500);
-      rows.push(...db.prepare(`SELECT id, stock, updated_at FROM products WHERE tenant_id = ? AND id IN (${chunk.map(() => '?').join(',')})`).all(tenantId, ...chunk) as any[]);
+      rows.push(...db.prepare(`SELECT id, stock, cost, cost_lbp, updated_at FROM products WHERE tenant_id = ? AND id IN (${chunk.map(() => '?').join(',')})`).all(tenantId, ...chunk) as any[]);
     }
     return rows;
   }
