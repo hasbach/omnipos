@@ -978,6 +978,22 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     }));
   }
 
+  // Post-commit stock of the given products, sent with PRODUCTS_UPDATED so registers patch those rows
+  // in place instead of re-downloading the whole catalog after every sale or stock correction.
+  // Events without this payload still mean "refetch everything".
+  function stockSnapshot(tenantId: number, productIds: Iterable<number>): Array<{ id: number; stock: number; updated_at: string | null }> {
+    const ids = [...new Set([...productIds].map(Number).filter(Number.isFinite))];
+    const rows: any[] = [];
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      rows.push(...db.prepare(`SELECT id, stock, updated_at FROM products WHERE tenant_id = ? AND id IN (${chunk.map(() => '?').join(',')})`).all(tenantId, ...chunk) as any[]);
+    }
+    return rows;
+  }
+  // Every product a transaction's lines touch (a sold bundle is stored as its component lines).
+  const transactionProductIds = (transactionId: number | bigint): number[] =>
+    (db.prepare("SELECT DISTINCT product_id FROM transaction_items WHERE transaction_id = ?").all(transactionId) as any[]).map(r => r.product_id);
+
   app.get("/api/products/export", authenticate, (req: any, res) => {
     const tenantId = req.session.tenantId;
     res.json(loadProductsWithBarcodesAndUnits(tenantId));
@@ -2171,7 +2187,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
         ...(hasOrder ? { order: { number: 'W-' + order.number, state: 'completed' } } : {}) });
       logAction(tenantId, resolvedUserId, `Transaction: ${type || 'sale'}`, `ID: ${id}, Total: ${fullTransaction.total_amount} ${fullTransaction.currency}`);
       broadcast({ type: 'TRANSACTIONS_UPDATED', transaction: fullTransaction, terminalId }, tenantId);
-      broadcast({ type: 'PRODUCTS_UPDATED' }, tenantId);
+      broadcast({ type: 'PRODUCTS_UPDATED', stock: stockSnapshot(tenantId, transactionProductIds(id)) }, tenantId);
       if (hasOrder) broadcast({ type: 'ORDERS_UPDATED', newSubmitted: 0, changed: 1 }, tenantId);
     } catch (error: any) {
       if (error instanceof ValidationError) {
@@ -2268,11 +2284,12 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
         }
       }
 
+      const touchedProductIds = transactionProductIds(Number(id)); // read before the lines are deleted
       const goneRows = deleteTx();
       if (cloudDeleted) markTombstonesPurged(goneRows);
       logAction(tenantId, 1, 'Transaction Deleted', `ID: ${id}, Type: ${tx.type}, Total: ${tx.total_amount}${cloudDeleted ? '' : ' (LOCAL ONLY — cloud delete failed)'}`);
       broadcast({ type: 'TRANSACTIONS_UPDATED' }, tenantId);
-      broadcast({ type: 'PRODUCTS_UPDATED' }, tenantId);
+      broadcast({ type: 'PRODUCTS_UPDATED', stock: stockSnapshot(tenantId, touchedProductIds) }, tenantId);
       broadcast({ type: 'STAKEHOLDERS_UPDATED' }, tenantId);
       res.json({ success: true, cloudDeleted });
     } catch (error: any) {
@@ -3062,7 +3079,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     try {
       const info = run();
       logAction(tenantId, userId, 'Stock Adjusted', `Product: ${product_id}, ${qtyBefore} -> ${qtyAfter} (${reason || 'no reason given'})`);
-      broadcast({ type: 'PRODUCTS_UPDATED' }, tenantId);
+      broadcast({ type: 'PRODUCTS_UPDATED', stock: stockSnapshot(tenantId, [product.id]) }, tenantId);
       res.json({ id: info.lastInsertRowid, product_id, qty_before: qtyBefore, qty_after: qtyAfter, delta: appliedDelta });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -3101,12 +3118,14 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     );
 
     let updated = 0;
+    const changedIds: number[] = [];
     const run = db.transaction(() => {
       for (const p of products) {
         const qtyBefore = p.stock || 0;
         if (Math.abs(qtyBefore - new_qty) < 1e-9) continue;
         setStock.run(new_qty, p.id, tenantId);
         insertAdj.run(tenantId, p.id, userId, qtyBefore, new_qty, new_qty - qtyBefore, reason || null, p.cost ?? null);
+        changedIds.push(p.id);
         updated++;
       }
     });
@@ -3115,7 +3134,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       run();
       if (updated > 0) {
         logAction(tenantId, userId, 'Stock Adjusted', `Bulk: ${updated} products set to ${new_qty} (${reason || 'no reason given'})`);
-        broadcast({ type: 'PRODUCTS_UPDATED' }, tenantId);
+        broadcast({ type: 'PRODUCTS_UPDATED', stock: stockSnapshot(tenantId, changedIds) }, tenantId);
       }
       res.json({ updated, skipped: products.length - updated });
     } catch (error: any) {
