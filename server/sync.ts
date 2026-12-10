@@ -164,9 +164,9 @@ export async function upsertToCloud(client: SupabaseClient, tableName: string, p
     const missing = activeMissingColumns(tableName);
     if (missing) for (const r of rows) for (const col of missing) delete r[col];
     requestCounts.push++;
-    const { error } = await client.from(tableName).upsert(Array.isArray(payload) ? rows : rows[0], { onConflict: 'global_id' });
+    const { error, status } = await client.from(tableName).upsert(Array.isArray(payload) ? rows : rows[0], { onConflict: 'global_id' });
     const col = parseMissingColumn(error);
-    if (!col || missing?.has(col)) return { error };
+    if (!col || missing?.has(col)) return { error, status };
     console.warn(`⚠️ [SYNC] Cloud ${tableName} has no '${col}' column — pushing without it until the cloud schema is migrated.`);
     (cloudMissingColumns[tableName] ||= new Map()).set(col, Date.now() + CLOUD_COLUMN_REPROBE_MS);
   }
@@ -199,6 +199,8 @@ function notePushFailure(tableName: string) {
   pushBackoff[tableName] = { failures, until: Date.now() + delay };
   console.warn(`⏳ [SYNC] ${tableName}: push failed ${failures}x — next attempt in ${Math.round(delay / 1000)}s`);
 }
+/** Test hook: forget every table's push backoff. */
+export function resetPushBackoff() { for (const k of Object.keys(pushBackoff)) delete pushBackoff[k]; }
 
 // Extra barcodes are soft-deleted (server/barcodes.ts), but rows written by older versions were hard-
 // deleted locally and stayed live in the cloud. Before pushing live barcodes, mark any OTHER live cloud
@@ -355,6 +357,92 @@ export function syncableTenant(email: string): boolean {
   return !['hasbach', 'demo@example.com', 'admin@example.com'].includes(email);
 }
 
+// Dirty rows are pushed in keyset chunks (rowid order) so a big backlog (bulk import, long offline
+// period) never goes up as one huge request, and a failure only costs the chunk it happened in.
+export const PUSH_CHUNK_SIZE = 500;
+let pushChunkSize = PUSH_CHUNK_SIZE;
+/** Test hook: override the push chunk size (no argument = default). */
+export function __setPushChunkSize(n?: number) { pushChunkSize = n || PUSH_CHUNK_SIZE; }
+// A chunk the cloud rejects because of a bad row is split in halves until the bad row(s) are isolated
+// (about 2*log2(n) requests for one bad row). The split requests per table per cycle are capped, so a
+// rejection that hits EVERY row (e.g. a policy change) can't turn into thousands of requests. Running
+// out of splits never stops the table: later chunks still get their one whole-chunk upsert, and the
+// unresolved slices are simply retried next cycle.
+const MAX_BISECT_REQUESTS = 64;
+// Rows the cloud rejected on their own (rowids, per table, this process). They are held out of the
+// normal chunks and retried together after them, so a few permanently bad rows don't sit in chunk 1
+// every cycle and eat the split budget again before the good rows around them can go up.
+const rejectedPushRows: Record<string, Set<number>> = {};
+const rejectedRowsOf = (tableName: string) => (rejectedPushRows[tableName] ||= new Set());
+
+// Network failures, timeouts, 5xx and auth errors say nothing about the rows: retrying smaller pieces
+// would only multiply the requests, so the table stops for this cycle (with backoff). Anything else
+// the cloud answers with an error code / 4xx is a rejection of the data and is bisected.
+const TRANSIENT_PUSH_CODES = new Set(['57014', 'PGRST000', 'PGRST001', 'PGRST002', 'PGRST003', 'PGRST301', 'PGRST302']);
+function isTransientPushError(error: any, status?: number): boolean {
+  if (status === 0 || status === 401 || status === 408 || status === 429 || (status !== undefined && status >= 500)) return true;
+  const code = String(error?.code || '');
+  if (!code) return status === undefined || status < 400; // fetch failure: postgrest-js reports code '' (status 0)
+  return TRANSIENT_PUSH_CODES.has(code) || code.startsWith('08') || code.startsWith('53') || code.startsWith('57P');
+}
+
+// Marks pushed rows synced only if they are still exactly the version that was pushed: an edit
+// committed while the upsert was in flight (a concurrent sale's stock change, say) leaves the row
+// dirty for the next push. Every column is compared, not just updated_at, which has 1 s resolution.
+// (Setting last_synced_at fires the updated_at trigger, which stamps updated_at with the same
+// CURRENT_TIMESTAMP, so the row then reads clean.) Rows are addressed by rowid (always indexed).
+function unchangedSincePush(pushed: any, current: any): boolean {
+  for (const k of Object.keys(current)) {
+    if (k === 'last_synced_at') continue;
+    const a = pushed[k], b = current[k];
+    if (a !== b && !(Buffer.isBuffer(a) && Buffer.isBuffer(b) && a.equals(b))) return false;
+  }
+  return true;
+}
+function markPushedSynced(tableName: string, records: any[]) {
+  const read = db.prepare(`SELECT * FROM ${tableName} WHERE rowid = ?`);
+  const mark = db.prepare(`UPDATE ${tableName} SET last_synced_at = CURRENT_TIMESTAMP WHERE rowid = ?`);
+  db.transaction(() => {
+    for (const r of records) {
+      const current = read.get(r.__push_rowid);
+      if (current && unchangedSincePush(r, current)) mark.run(r.__push_rowid);
+    }
+  })();
+}
+
+type PushOutcome = { failed: number; stop: boolean; missingTable?: boolean };
+async function pushRows(client: SupabaseClient, tableName: string, records: any[], payload: any[], budget: { left: number }): Promise<PushOutcome> {
+  const { error, status } = await upsertToCloud(client, tableName, payload);
+  if (isMissingCloudTable(error)) return { failed: 0, stop: true, missingTable: true };
+  if (!error) {
+    noteCloudColumnsAccepted(tableName, payload);
+    markPushedSynced(tableName, records);
+    const rejected = rejectedRowsOf(tableName);
+    for (const r of records) rejected.delete(r.__push_rowid);
+    return { failed: 0, stop: false };
+  }
+  if (isTransientPushError(error, status)) {
+    console.error(`❌ [SYNC] Push of ${tableName} failed (will retry later):`, JSON.stringify(error));
+    return { failed: records.length, stop: true };
+  }
+  if (records.length === 1) {
+    console.error(`❌ [SYNC] Skipping ${tableName} global_id=${records[0].global_id}:`, JSON.stringify(error));
+    rejectedRowsOf(tableName).add(records[0].__push_rowid);
+    return { failed: 1, stop: false };
+  }
+  if (budget.left < 2) {
+    console.error(`❌ [SYNC] ${tableName}: ${records.length}-row push rejected, out of splits this cycle — retrying later:`, JSON.stringify(error));
+    return { failed: records.length, stop: false };
+  }
+  budget.left -= 2;
+  console.error(`❌ [SYNC] ${tableName}: ${records.length}-row push rejected, splitting to isolate the bad row(s):`, JSON.stringify(error));
+  const mid = Math.ceil(records.length / 2);
+  const a = await pushRows(client, tableName, records.slice(0, mid), payload.slice(0, mid), budget);
+  if (a.stop) return a.missingTable ? a : { failed: a.failed + records.length - mid, stop: true };
+  const b = await pushRows(client, tableName, records.slice(mid), payload.slice(mid), budget);
+  return { failed: a.failed + b.failed, stop: b.stop, missingTable: b.missingTable };
+}
+
 /**
  * Pushes the active tenant's local changes to Supabase (records where updated_at > last_synced_at).
  */
@@ -364,7 +452,7 @@ export async function pushToCloud(client: SupabaseClient, localId: number) {
     if (cloudMissingTables.has(tableName)) continue;
     if (Date.now() < (pushBackoff[tableName]?.until || 0)) continue;
     try {
-      let queryStr = `SELECT * FROM ${tableName} WHERE (last_synced_at IS NULL OR updated_at > last_synced_at)`;
+      let queryStr = `SELECT ${tableName}.rowid AS __push_rowid, * FROM ${tableName} WHERE (last_synced_at IS NULL OR updated_at > last_synced_at)`;
       if (Object.keys(fkMap[tableName] || {}).includes('tenant_id')) {
         queryStr += ` AND tenant_id = ${localId}`;
       } else if (tableName === 'product_barcodes') {
@@ -372,54 +460,64 @@ export async function pushToCloud(client: SupabaseClient, localId: number) {
       } else if (tableName === 'transaction_items' || tableName === 'payments') {
         queryStr += ` AND transaction_id IN (SELECT id FROM transactions WHERE tenant_id = ${localId})`;
       }
-      const unsyncedRecords = db.prepare(queryStr).all() as any[];
-      if (unsyncedRecords.length === 0) continue;
+      const chunkStmt = db.prepare(`${queryStr} AND ${tableName}.rowid > ? ORDER BY ${tableName}.rowid LIMIT ?`);
+      const budget = { left: MAX_BISECT_REQUESTS };
+      const rejected = rejectedRowsOf(tableName);
+      let held: { records: any[]; payload: any[] } = { records: [], payload: [] };
+      let afterRowid = 0;
+      let failed = 0;
+      let missingTable = false;
+      let stopped = false;
+      // Pushes a group of rows; false = the table must stop for this cycle.
+      const push = async (records: any[], payload: any[]) => {
+        if (records.length === 0) return true;
+        const out = await pushRows(client, tableName, records, payload, budget);
+        if (out.missingTable) { missingTable = true; return false; }
+        failed += out.failed;
+        return !out.stop;
+      };
+      for (;;) {
+        if (syncPaused) return;
+        const records = chunkStmt.all(afterRowid, pushChunkSize) as any[];
+        if (records.length === 0) break;
+        afterRowid = records[records.length - 1].__push_rowid;
 
-      // Map local integer 'id' -> 'local_id', strip 'last_synced_at', translate FK ids -> UUIDs.
-      // Local-only columns (see LOCAL_ONLY_COLUMNS) are never pushed — the cloud tables don't have
-      // them and pushing an unknown column errors.
-      const payload = unsyncedRecords.map(record => {
-        const mapped: any = toCloudRecord(tableName, record);
-        for (const col of QUANTITY_COLUMNS[tableName] || []) if (col in mapped) mapped[col] = cleanQuantity(mapped[col]);
-        if (fkMap[tableName]) {
-          for (const [col, refTable] of Object.entries(fkMap[tableName])) {
-            if (mapped[col]) mapped[col] = getGlobalId(refTable, mapped[col]);
+        // Map local integer 'id' -> 'local_id', strip 'last_synced_at', translate FK ids -> UUIDs.
+        // Local-only columns (see LOCAL_ONLY_COLUMNS) are never pushed — the cloud tables don't have
+        // them and pushing an unknown column errors.
+        const payload = records.map(({ __push_rowid, ...record }) => {
+          const mapped: any = toCloudRecord(tableName, record);
+          for (const col of QUANTITY_COLUMNS[tableName] || []) if (col in mapped) mapped[col] = cleanQuantity(mapped[col]);
+          if (fkMap[tableName]) {
+            for (const [col, refTable] of Object.entries(fkMap[tableName])) {
+              if (mapped[col]) mapped[col] = getGlobalId(refTable, mapped[col]);
+            }
           }
-        }
-        return mapped;
-      });
-
-      const markSynced = db.prepare(`UPDATE ${tableName} SET last_synced_at = CURRENT_TIMESTAMP WHERE global_id = ?`);
-
-      if (tableName === 'product_barcodes') await retireCloudBarcodeDuplicates(client, payload);
-
-      const { error } = await upsertToCloud(client, tableName, payload);
-      if (isMissingCloudTable(error)) { noteMissingCloudTable(tableName); continue; }
-      if (!error) {
-        noteCloudColumnsAccepted(tableName, payload);
-        const tx = db.transaction((records: any[]) => {
-          for (const record of records) markSynced.run(record.global_id);
+          return mapped;
         });
-        tx(unsyncedRecords);
-        delete pushBackoff[tableName];
-      } else {
-        // A whole-batch upsert fails if EVEN ONE row is bad (e.g. an FK the cloud rejects),
-        // which would otherwise block every other row indefinitely. Fall back to per-row so the
-        // good rows still sync and the offending row is isolated (and named) in the log.
-        console.error(`❌ [SYNC] Batch push failed for ${tableName}, retrying row-by-row:`, JSON.stringify(error));
-        let pushed = 0;
-        for (let i = 0; i < payload.length; i++) {
-          const { error: rowErr } = await upsertToCloud(client, tableName, payload[i]);
-          if (rowErr) {
-            console.error(`❌ [SYNC] Skipping ${tableName} global_id=${unsyncedRecords[i].global_id}:`, JSON.stringify(rowErr));
-          } else {
-            markSynced.run(unsyncedRecords[i].global_id);
-            pushed++;
-          }
+
+        if (tableName === 'product_barcodes') await retireCloudBarcodeDuplicates(client, payload);
+
+        // A whole-chunk upsert fails if EVEN ONE row is bad (e.g. an FK the cloud rejects); pushRows
+        // bisects so the good rows still sync and the offending row is isolated (and named) in the log.
+        // Rows already isolated as bad are held back and retried together after the normal chunks.
+        const fresh: { records: any[]; payload: any[] } = { records: [], payload: [] };
+        records.forEach((r, i) => {
+          const group = rejected.has(r.__push_rowid) ? held : fresh;
+          group.records.push(r);
+          group.payload.push(payload[i]);
+        });
+        if (!(await push(fresh.records, fresh.payload))) { stopped = true; break; }
+        if (held.records.length >= pushChunkSize) {
+          const batch = held;
+          held = { records: [], payload: [] };
+          if (!(await push(batch.records, batch.payload))) { stopped = true; break; }
         }
-        console.log(`↻ [SYNC] ${tableName}: pushed ${pushed}/${payload.length} rows individually`);
-        if (pushed < payload.length) notePushFailure(tableName); else delete pushBackoff[tableName];
+        if (records.length < pushChunkSize) break;
       }
+      if (!stopped) await push(held.records, held.payload);
+      if (missingTable) { noteMissingCloudTable(tableName); continue; }
+      if (failed > 0) notePushFailure(tableName); else delete pushBackoff[tableName];
     } catch (err) {
       console.error(`❌ [SYNC] Error pushing ${tableName}:`, err);
       notePushFailure(tableName);
