@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Boxes, DollarSign, ListOrdered, PackageX } from 'lucide-react';
 
 import {
@@ -22,6 +22,7 @@ import { Product, Currency } from '../types';
 import { AdjustStockModal, AdjustStockTarget } from './stock/AdjustStockModal';
 import { BulkStockModal } from './stock/BulkStockModal';
 import { MovementsDrawer } from './stock/MovementsDrawer';
+import { createDebouncedRefresh, SYNC_REFRESH_DELAY_MS, type DebouncedRefresh } from '../lib/syncRefresh';
 
 type StatusFilter = 'all' | 'low' | 'out';
 
@@ -80,14 +81,21 @@ export default function StockManagement() {
   const [orLicensed, setOrLicensed] = useState(false);
   const [flaggingId, setFlaggingId] = useState<number | null>(null);
 
+  // Socket-driven refreshes are debounced (and paused while hidden); the skeleton only shows on the
+  // first load so a background refresh after a sale keeps the current rows on screen.
+  const syncRefresh = useRef<DebouncedRefresh | null>(null);
+  const loadedOnce = useRef(false);
+
   const fetchAll = useCallback(() => {
-    setLoading(true);
+    syncRefresh.current?.cancel(); // this fetch already covers any pending broadcast refresh
+    if (!loadedOnce.current) setLoading(true);
     Promise.all([
       api.get<Product[]>('/api/products'),
       api.get<InventoryValuationResponse>('/api/reports/inventory-valuation'),
       api.get<LowStockRow[]>('/api/reports/low-stock'),
     ])
       .then(([p, v, l]) => {
+        loadedOnce.current = true;
         setProducts(p);
         setValuation(v);
         setLowStock(l);
@@ -110,11 +118,20 @@ export default function StockManagement() {
     api.get<Currency[]>('/api/currencies').then(setCurrencies).catch(() => {});
     api.get<{ licensed?: boolean }>('/api/or/status').then((s) => setOrLicensed(!!s?.licensed)).catch(() => {});
 
+    const refresh = createDebouncedRefresh({ delayMs: SYNC_REFRESH_DELAY_MS, run: fetchAll });
+    syncRefresh.current = refresh;
     const handleSync = (e: any) => {
-      if (e.detail?.type === 'PRODUCTS_UPDATED') fetchAll();
+      if (e.detail?.type === 'PRODUCTS_UPDATED') refresh.trigger();
     };
+    const handleVisibility = () => refresh.onVisible();
     window.addEventListener('pos-sync', handleSync);
-    return () => window.removeEventListener('pos-sync', handleSync);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pos-sync', handleSync);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      refresh.cancel();
+      if (syncRefresh.current === refresh) syncRefresh.current = null;
+    };
   }, [fetchAll]);
 
   useEffect(() => {
