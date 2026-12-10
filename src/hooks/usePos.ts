@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, useDeferredValue } from 'react';
 import Fuse from 'fuse.js';
 import type { OrderSaleDraft } from '../lib/ordersApi';
 import { Product, CartItem, Stakeholder, Transaction, Payment, Discount, Tenant, cartLineKey } from '../types';
@@ -1327,28 +1327,30 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
   const totalSelected = totalUSD * selectedCurrency.rate;
 
   // POS catalog + search: never disabled products; optionally hide tracked products with no stock.
-  const sellableProducts = products.filter(p =>
-    p.active !== 0 && !(hideOutOfStock && p.track_inventory !== 0 && (p.stock ?? 0) <= 0));
+  // Memoized so unrelated state changes (cart edits, payment keystrokes) don't rebuild the catalog
+  // lists or the grid's Fuse index; a stable sellableProducts also lets productSearch cache its index.
+  const sellableProducts = useMemo(() => products.filter(p =>
+    p.active !== 0 && !(hideOutOfStock && p.track_inventory !== 0 && (p.stock ?? 0) <= 0)), [products, hideOutOfStock]);
 
-  const categories = ['All', ...new Set(sellableProducts.map(p => p.category))];
+  const categories = useMemo(() => ['All', ...new Set(sellableProducts.map(p => p.category))], [sellableProducts]);
 
-  const filteredProducts = (() => {
-    let result = sellableProducts;
+  const categoryProducts = useMemo(() => (selectedCategory !== 'All'
+    ? sellableProducts.filter(p => p.category === selectedCategory)
+    : sellableProducts), [sellableProducts, selectedCategory]);
 
-    if (selectedCategory !== 'All') {
-      result = result.filter(p => p.category === selectedCategory);
-    }
+  // The grid filter may lag typing by a frame; the input itself stays responsive.
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const hasGridSearch = !!deferredSearchTerm;
+  const gridFuse = useMemo(() => (hasGridSearch
+    ? new Fuse(categoryProducts, {
+      keys: ['name', 'barcode', 'barcodes', 'units.barcode'],
+      threshold: 0.3,
+    })
+    : null), [categoryProducts, hasGridSearch]);
 
-    if (searchTerm) {
-      const fuse = new Fuse(result, {
-        keys: ['name', 'barcode', 'barcodes', 'units.barcode'],
-        threshold: 0.3,
-      });
-      result = fuse.search(searchTerm).map(r => r.item);
-    }
-
-    return result;
-  })();
+  const filteredProducts = useMemo(() => (gridFuse && deferredSearchTerm
+    ? gridFuse.search(deferredSearchTerm).map(r => r.item)
+    : categoryProducts), [gridFuse, deferredSearchTerm, categoryProducts]);
 
   const totalPages = Math.ceil(filteredProducts.length / itemsPerPage);
   const paginatedProducts = filteredProducts.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);

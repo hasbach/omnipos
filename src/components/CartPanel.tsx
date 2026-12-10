@@ -13,7 +13,7 @@ import { bundleContentsLabel } from '../lib/bundles';
 import { usePermissions } from '../lib/usePermissions';
 import { usePosLayout } from '../hooks/usePosLayout';
 import PosLayoutMenu from './PosLayoutMenu';
-import { searchProducts, MAX_SUGGESTIONS } from '../lib/productSearch';
+import { useProductSuggest } from '../hooks/useProductSuggest';
 import { clampMoneyInput } from '../lib/money';
 
 export default function CartPanel() {
@@ -65,6 +65,7 @@ export default function CartPanel() {
   const [highlight, setHighlight] = useState(-1);
   const cartListRef = useRef<HTMLDivElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
+  const suggest = useProductSuggest(sellableProducts || products, barcodeInput, setSuggestions);
 
   // Reset the highlighted suggestion whenever the list changes.
   useEffect(() => { setHighlight(-1); }, [suggestions]);
@@ -88,6 +89,11 @@ export default function CartPanel() {
   }, [lastAdded]);
 
   const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // Arrow keys must navigate the list for what is typed now, not a pending (debounced) one.
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && suggest.flush()) {
+      e.preventDefault();
+      return;
+    }
     if (suggestions.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -202,7 +208,10 @@ export default function CartPanel() {
               onChange={(e) => {
                 const val = e.target.value;
                 setBarcodeInput(val);
-                setSuggestions(searchProducts(sellableProducts || products, val, MAX_SUGGESTIONS));
+                // The list may update a moment later (debounced text search): never let Enter pick
+                // a highlighted suggestion from the previous query.
+                setHighlight(-1);
+                suggest.onQueryChange(val);
               }}
               onKeyDown={onSearchKeyDown}
               autoFocus
