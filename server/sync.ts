@@ -365,8 +365,15 @@ let pushChunkSize = PUSH_CHUNK_SIZE;
 export function __setPushChunkSize(n?: number) { pushChunkSize = n || PUSH_CHUNK_SIZE; }
 // A chunk the cloud rejects because of a bad row is split in halves until the bad row(s) are isolated
 // (about 2*log2(n) requests for one bad row). The split requests per table per cycle are capped, so a
-// rejection that hits EVERY row (e.g. a policy change) can't turn into thousands of requests.
+// rejection that hits EVERY row (e.g. a policy change) can't turn into thousands of requests. Running
+// out of splits never stops the table: later chunks still get their one whole-chunk upsert, and the
+// unresolved slices are simply retried next cycle.
 const MAX_BISECT_REQUESTS = 64;
+// Rows the cloud rejected on their own (rowids, per table, this process). They are held out of the
+// normal chunks and retried together after them, so a few permanently bad rows don't sit in chunk 1
+// every cycle and eat the split budget again before the good rows around them can go up.
+const rejectedPushRows: Record<string, Set<number>> = {};
+const rejectedRowsOf = (tableName: string) => (rejectedPushRows[tableName] ||= new Set());
 
 // Network failures, timeouts, 5xx and auth errors say nothing about the rows: retrying smaller pieces
 // would only multiply the requests, so the table stops for this cycle (with backoff). Anything else
@@ -410,6 +417,8 @@ async function pushRows(client: SupabaseClient, tableName: string, records: any[
   if (!error) {
     noteCloudColumnsAccepted(tableName, payload);
     markPushedSynced(tableName, records);
+    const rejected = rejectedRowsOf(tableName);
+    for (const r of records) rejected.delete(r.__push_rowid);
     return { failed: 0, stop: false };
   }
   if (isTransientPushError(error, status)) {
@@ -418,11 +427,12 @@ async function pushRows(client: SupabaseClient, tableName: string, records: any[
   }
   if (records.length === 1) {
     console.error(`❌ [SYNC] Skipping ${tableName} global_id=${records[0].global_id}:`, JSON.stringify(error));
+    rejectedRowsOf(tableName).add(records[0].__push_rowid);
     return { failed: 1, stop: false };
   }
   if (budget.left < 2) {
-    console.error(`❌ [SYNC] ${tableName}: too many rejected rows this cycle — retrying later:`, JSON.stringify(error));
-    return { failed: records.length, stop: true };
+    console.error(`❌ [SYNC] ${tableName}: ${records.length}-row push rejected, out of splits this cycle — retrying later:`, JSON.stringify(error));
+    return { failed: records.length, stop: false };
   }
   budget.left -= 2;
   console.error(`❌ [SYNC] ${tableName}: ${records.length}-row push rejected, splitting to isolate the bad row(s):`, JSON.stringify(error));
@@ -452,9 +462,20 @@ export async function pushToCloud(client: SupabaseClient, localId: number) {
       }
       const chunkStmt = db.prepare(`${queryStr} AND ${tableName}.rowid > ? ORDER BY ${tableName}.rowid LIMIT ?`);
       const budget = { left: MAX_BISECT_REQUESTS };
+      const rejected = rejectedRowsOf(tableName);
+      let held: { records: any[]; payload: any[] } = { records: [], payload: [] };
       let afterRowid = 0;
       let failed = 0;
       let missingTable = false;
+      let stopped = false;
+      // Pushes a group of rows; false = the table must stop for this cycle.
+      const push = async (records: any[], payload: any[]) => {
+        if (records.length === 0) return true;
+        const out = await pushRows(client, tableName, records, payload, budget);
+        if (out.missingTable) { missingTable = true; return false; }
+        failed += out.failed;
+        return !out.stop;
+      };
       for (;;) {
         if (syncPaused) return;
         const records = chunkStmt.all(afterRowid, pushChunkSize) as any[];
@@ -479,11 +500,22 @@ export async function pushToCloud(client: SupabaseClient, localId: number) {
 
         // A whole-chunk upsert fails if EVEN ONE row is bad (e.g. an FK the cloud rejects); pushRows
         // bisects so the good rows still sync and the offending row is isolated (and named) in the log.
-        const out = await pushRows(client, tableName, records, payload, budget);
-        if (out.missingTable) { missingTable = true; break; }
-        failed += out.failed;
-        if (out.stop || records.length < pushChunkSize) break;
+        // Rows already isolated as bad are held back and retried together after the normal chunks.
+        const fresh: { records: any[]; payload: any[] } = { records: [], payload: [] };
+        records.forEach((r, i) => {
+          const group = rejected.has(r.__push_rowid) ? held : fresh;
+          group.records.push(r);
+          group.payload.push(payload[i]);
+        });
+        if (!(await push(fresh.records, fresh.payload))) { stopped = true; break; }
+        if (held.records.length >= pushChunkSize) {
+          const batch = held;
+          held = { records: [], payload: [] };
+          if (!(await push(batch.records, batch.payload))) { stopped = true; break; }
+        }
+        if (records.length < pushChunkSize) break;
       }
+      if (!stopped) await push(held.records, held.payload);
       if (missingTable) { noteMissingCloudTable(tableName); continue; }
       if (failed > 0) notePushFailure(tableName); else delete pushBackoff[tableName];
     } catch (err) {

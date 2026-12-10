@@ -152,3 +152,39 @@ test("the missing-column retry still strips the column, per chunk", async () => 
   assert.equal(productUpserts().length, 4, "one rejected attempt, then the column is stripped for every chunk");
   assert.equal(pending(), 0);
 });
+
+test("scattered bad rows in chunk 1 never stall the table: later chunks and the good rows around them still sync", async () => {
+  const gids = seedProducts(1200, "SCATTER");
+  const bad = new Set([3, 47, 90, 141, 188, 230, 277, 333, 402, 471].map((i) => gids[i]));
+  onUpsert = (u) =>
+    u.table === "products" && u.rows.some((r) => bad.has(r.global_id))
+      ? { error: { code: "23503", message: "insert or update violates foreign key constraint" }, status: 409 }
+      : { error: null, status: 201 };
+  const synced = (i: number) => !!product(gids[i]).last_synced_at;
+
+  // Cycle 1: the split budget runs out inside chunk 1, but chunks 2 and 3 still go up whole.
+  await sync.pushToCloud(fakeClient(), tenant);
+  const first = productUpserts().length;
+  assert.ok(first <= 3 + 64 + 1, `bounded requests, got ${first}`);
+  for (let i = 500; i < 1200; i++) assert.ok(synced(i), `row ${i} (chunk 2/3) synced in cycle 1`);
+
+  // Later cycles (backoff elapsed) finish chunk 1: isolated bad rows are held back, so each cycle makes progress.
+  let cycles = 1;
+  while (pending() > bad.size && cycles < 4) {
+    sync.resetPushBackoff(); // let the backoff elapse
+    cycles++;
+    upserts = [];
+    await sync.pushToCloud(fakeClient(), tenant);
+    assert.ok(productUpserts().length <= 3 + 64 + 1, `bounded requests, got ${productUpserts().length}`);
+  }
+  assert.equal(pending(), bad.size, `only the bad rows are left after ${cycles} cycles`);
+  for (const g of bad) assert.equal(product(g).last_synced_at, null);
+
+  // Steady state: the known-bad rows are retried on their own, not re-bisected inside a 500-row chunk.
+  sync.resetPushBackoff();
+  upserts = [];
+  await sync.pushToCloud(fakeClient(), tenant);
+  assert.ok(productUpserts().length <= 2 * bad.size, `got ${productUpserts().length}`);
+  assert.ok(productUpserts().every((u) => u.rows.every((r) => bad.has(r.global_id))), "only the bad rows are retried");
+  assert.equal(pending(), bad.size);
+});
