@@ -896,6 +896,34 @@ export function applyCloudRows(localId: number, tableName: string, rawData: any[
   return deferred;
 }
 
+// Two-phase pull, phase 2 fetches full rows with `.in('global_id', ...)` in chunks this size (URL length).
+const PULL_FETCH_CHUNK = 200;
+const LOCAL_LOOKUP_CHUNK = 500;
+// Two-phase pull, phase 1: of a slim page (global_id, updated_at[, deleted_at]), the ids applyCloudRows
+// could act on. Skipped exactly as applyCloudRows would skip them: tombstoned rows, rows held in the same
+// version (the echo of our own push, the overlap re-read) and rows with a pending local edit. A deleted
+// product is always fetched: a cloud deletion wins even over a pending local edit.
+function rowsToFetch(tableName: string, rows: any[]): string[] {
+  const held = new Map<string, any>();
+  const ids = rows.map(r => r.global_id).filter(Boolean);
+  for (let i = 0; i < ids.length; i += LOCAL_LOOKUP_CHUNK) {
+    const chunk = ids.slice(i, i + LOCAL_LOOKUP_CHUNK);
+    const found = db.prepare(`SELECT global_id, updated_at, last_synced_at FROM ${tableName} WHERE global_id IN (${chunk.map(() => '?').join(', ')})`).all(...chunk) as any[];
+    for (const f of found) held.set(f.global_id, f);
+  }
+  const need: string[] = [];
+  for (const r of rows) {
+    if (isTombstoned(tableName, r.global_id)) continue;
+    const exists = held.get(r.global_id);
+    if (exists && !(tableName === 'products' && r.deleted_at)) {
+      const cloudStamp = r.updated_at ? String(r.updated_at).replace('T', ' ').replace('Z', '') : r.updated_at;
+      if (exists.updated_at && cloudStamp && String(exists.updated_at) === String(cloudStamp)) continue;
+      if (exists.last_synced_at == null || String(exists.updated_at) > String(exists.last_synced_at)) continue;
+    }
+    need.push(r.global_id);
+  }
+  return need;
+}
 
 export async function pullFromCloud(client: SupabaseClient, localId: number, globalId: string, tables: readonly string[] = PULL_TABLES, opts: { sweepDone?: boolean } = {}) {
   const counts: Record<string, PullStats> = {};
@@ -903,7 +931,8 @@ export async function pullFromCloud(client: SupabaseClient, localId: number, glo
   // KEYSET paging on (col, global_id): page 1 is `col >= start`, later pages `col > last OR (col = last
   // AND global_id > lastId)`, so rows inserted or changed between pages can neither be skipped nor
   // duplicated, and any number of rows sharing one timestamp are all returned. `onPage` stores the page.
-  async function pageThrough(col: 'synced_at' | 'updated_at', start: string, makeQuery: () => any, onPage: (rows: any[]) => boolean | void) {
+  async function pageThrough(col: 'synced_at' | 'updated_at', start: string, makeQuery: () => any,
+    onPage: (rows: any[]) => boolean | void | { error: any } | Promise<boolean | void | { error: any }>) {
     let after: { v: string; g: string } | null = null;
     for (;;) {
       let q = makeQuery().order(col, { ascending: true }).order('global_id', { ascending: true }).limit(pullPageSize);
@@ -915,7 +944,9 @@ export async function pullFromCloud(client: SupabaseClient, localId: number, glo
       if (rows.length && col === 'synced_at' && rows[0].synced_at === undefined) {
         return { error: { code: '42703', message: 'column synced_at does not exist' } };
       }
-      if (rows.length && onPage(rows) === true) return { error: null }; // page handler asked to stop (deferred child)
+      const handled = rows.length ? await onPage(rows) : undefined;
+      if (handled === true) return { error: null }; // page handler asked to stop (deferred child)
+      if (handled && typeof handled === 'object') return { error: handled.error }; // page handler failed (two-phase fetch)
       if (rows.length < pullPageSize) return { error: null };
       const last = rows[rows.length - 1];
       after = { v: last[col], g: last.global_id };
@@ -948,8 +979,8 @@ export async function pullFromCloud(client: SupabaseClient, localId: number, glo
       const embed = EMBED_PARENT[tableName]; // set for child tables without their own tenant_id
       const hasTenantCol = Object.keys(fkMap[tableName] || {}).includes('tenant_id');
       const select = embed && !embedUnsupported.has(tableName) ? `*, ${embed.parent}!inner(tenant_id)` : '*';
-      const baseQuery = () => {
-        const q = client.from(tableName).select(select);
+      const baseQuery = (cols: string = select) => {
+        const q = client.from(tableName).select(cols);
         if (tableName === 'tenants') return q.eq('global_id', globalId);
         if (hasTenantCol) return q.eq('tenant_id', globalId);
         return q.eq(`${embed.parent}.tenant_id`, globalId);
@@ -960,8 +991,30 @@ export async function pullFromCloud(client: SupabaseClient, localId: number, glo
       const chunkedOnly = !!embed && embedUnsupported.has(tableName); // the join was rejected earlier
       const bySyncedAt = () => {
         const cur = getCursor(localId, tableName);
-        return pageThrough('synced_at', cur ? shiftIso(cur.synced_at, -CURSOR_OVERLAP_MS) : EPOCH, baseQuery, (rows) => {
-          const deferred = applyCloudRows(localId, tableName, rows, embedParent, counts[tableName]);
+        // Incremental pulls (a cursor exists) of tables this register also writes are two-phase: the
+        // overlap and this register's own pushes come back on every cycle, so the pages are slim and only
+        // rows applyCloudRows could act on are fetched in full. A first pull (from the epoch) is mostly
+        // new rows and pages full rows straight away.
+        const twoPhase = !!cur && !CLOUD_AUTHORITATIVE.has(tableName);
+        const slim = `global_id, updated_at, synced_at${tableName === 'products' ? ', deleted_at' : ''}${embedParent ? `, ${embedParent}!inner(tenant_id)` : ''}`;
+        return pageThrough('synced_at', cur ? shiftIso(cur.synced_at, -CURSOR_OVERLAP_MS) : EPOCH, () => baseQuery(twoPhase ? slim : select), async (rows) => {
+          let full = rows;
+          if (twoPhase) {
+            const need = rowsToFetch(tableName, rows);
+            full = [];
+            for (let i = 0; i < need.length; i += PULL_FETCH_CHUNK) {
+              requestCounts.pull++;
+              const { data, error } = await baseQuery().in('global_id', need.slice(i, i + PULL_FETCH_CHUNK));
+              if (error) return { error }; // the cursor stays before this page: the next cycle retries it
+              full.push(...(data || []));
+            }
+            // Apply in keyset (slim page) order. A row changed between the phases is applied in its newer
+            // version; its newer synced_at brings it back (slim, then skipped as held) on the next cycle.
+            const order = new Map(rows.map((r, i) => [r.global_id, i]));
+            const wanted = new Set(need);
+            full = full.filter(r => wanted.has(r.global_id)).sort((a, b) => order.get(a.global_id)! - order.get(b.global_id)!);
+          }
+          const deferred = full.length ? applyCloudRows(localId, tableName, full, embedParent, counts[tableName]) : null;
           // Keyset order is (synced_at, global_id): with a deferred child, advance only to the row just
           // before it (not at all if it is first) and stop paging. Re-reading the applied rows is harmless.
           const upTo = deferred ? rows.findIndex(r => r.global_id === deferred!.global_id) - 1 : rows.length - 1;
