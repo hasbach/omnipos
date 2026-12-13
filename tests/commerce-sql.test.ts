@@ -340,3 +340,386 @@ test("supabase/checks/2026-10-21_retail_ordering_s1_checks.sql runs and every ch
   assert.deepEqual(r[2][0], { strings: ["base", "abc"], legacy_ids: null, empty_array: null, invalid: null, no_value: null });
   assert.equal(r[3].length, 0, "allow-list");
 });
+
+async function installPrivateCatalog() {
+  await db.exec(`
+    alter table products add column price_wholesale numeric, add column price_super_wholesale numeric;
+    alter table product_units add column price_wholesale numeric, add column price_super_wholesale numeric;
+    create table stakeholders(global_id uuid,tenant_id uuid,type text,deleted_at timestamp);
+    update products set price_wholesale=1.25,price_super_wholesale=1 where global_id='${P1}';
+    update stores set status='draft' where global_id='${SW}';
+    update store_listings set min_quantity=12 where global_id='${LW}';
+    insert into product_units(tenant_id,product_id,name,factor,price,price_wholesale)
+      values ('${A}','${P1}','Case',24,30,27), ('${B}','${P1}','Foreign unit',20,4,3);
+  `);
+  for (const file of ['2026-12-13_b2b_connections.sql','2026-12-13b_b2b_catalog.sql']) {
+    const migration = fs.readFileSync(path.join(root,'supabase','migrations',file),'utf8');
+    await db.exec(migration);
+    await db.exec(migration);
+  }
+}
+
+test("005: only a shared supplier catalog exposes the approved buyer's effective unit prices", async () => {
+  await db.exec('begin');
+  try { await installPrivateCatalog();
+  const checks = fs.readFileSync(path.join(root,'supabase','checks','2026-12-13b_b2b_catalog_checks.sql'),'utf8');
+  for (const check of checks.split(';').filter(s => s.trim())) {
+    const flags = (await db.query(check)).rows[0] as Record<string,boolean>;
+    for (const [name,ok] of Object.entries(flags)) assert.equal(ok,true,name);
+  }
+  const call = async (who:string, cmd:string, payload:any = {}, fn = 'b2b_connections') =>
+    (await user(who, `select public.${fn}($1,$2::jsonb) as result`, [cmd,JSON.stringify(payload)]))[0].result;
+  const {code} = await call(A,'join');
+  await call(B,'join');
+  const pending = (await call(B,'request',{code})).connections[0];
+  const terms = {level:'super_wholesale',credit:50,days:14,minimum:100};
+  const active = (await call(A,'approve',{...pending,...terms})).connections[0];
+  let revision = active.revision;
+  const catalog = async (who:string,cmd='view',extra:any={}) => {
+    const value = await call(who,cmd,{id:active.id,revision,store:SW,...extra},'b2b_catalog');
+    if (value.revision) revision=value.revision;
+    return value;
+  };
+  // A rejected SQL statement aborts a surrounding transaction. Restore the fixture after each denial.
+  for (const [role,query] of [['anon',"select public.b2b_catalog('view','{}')"],
+    ['authenticated',"select * from public._b2b_offers(null,'wholesale')"]] as const) {
+    await db.exec('savepoint denied');
+    try {
+      await db.exec('set role '+role);
+      await assert.rejects(db.query(query),/permission denied/);
+    } finally { await db.exec('rollback to denied; release savepoint denied'); }
+  }
+  assert.equal((await catalog(B)).error,'unavailable');
+  assert.equal((await catalog(A,'share',{store:SA})).error,'unavailable');
+  assert.equal((await catalog(A,'share',{store:SB})).error,'unavailable');
+  const preview = await catalog(A);
+  assert.equal(preview.shared,false);
+  const carton = preview.items.find((i:any) => i.unit==='Case');
+  assert.equal(carton.price,24);
+  assert.equal(carton.minimum,12);
+  assert.ok(!preview.items.some((i:any) => i.unit==='Foreign unit'));
+  assert.equal((await catalog(A,'price',{offer:carton.offer,price:-1})).error,'bad_price');
+  await catalog(A,'price',{offer:carton.offer,price:'23.45'});
+  assert.equal((await catalog(B)).error,'unavailable');
+  assert.equal((await catalog(A,'share')).shared,true);
+  assert.equal((await catalog(B,'price',{offer:carton.offer,price:1})).error,'unavailable');
+  assert.equal((await catalog(B,'view',{revision:1})).error,'stale');
+  assert.equal((await catalog('99999999-1111-4111-8111-999999999999')).error,'unavailable');
+  const result = await catalog(B,'view',{store:SA,level:'retail',search:'cAse'});
+  assert.equal(result.items.length,1);
+  assert.equal(result.items[0].price,23.45);
+  assert.deepEqual(Object.keys(result.items[0]).sort(),
+    ['base','category','factor','key','listing','minimum','offer','price','stock','title','unit']);
+  assert.equal((await catalog(B)).items.find((i:any)=>i.key==='base').price,1);
+  assert.equal((await anon("select * from store_public_get('wholesale-shop')")).length,0);
+  assert.equal((await anon("select * from store_public_listing('retail-shop',$1,null)",[L1]))[0].price,'1.5');
+  await catalog(A,'reset',{offer:carton.offer});
+  await db.exec(`update products set price_super_wholesale=0 where global_id='${P1}';
+    update store_listings set orderable_unit_ids='["${carton.key}"]' where global_id='${LW}'`);
+  assert.deepEqual((await catalog(B)).items.map((i:any)=>i.price),[27]);
+  await db.exec(`update store_listings set published=0 where global_id='${LW}'`);
+  assert.deepEqual((await catalog(B)).items,[]);
+  await db.exec(`update store_listings set published=1 where global_id='${LW}';
+    update tenants set online_license_type=null where global_id='${A}'`);
+  assert.equal((await catalog(B)).error,'unavailable');
+  assert.equal((await catalog(A,'stop')).shared,false);
+  await db.exec(`update tenants set online_license_type='lifetime' where global_id='${A}'`);
+  assert.equal((await catalog(B)).error,'unavailable');
+  await catalog(A,'share');
+  await catalog(A,'price',{offer:carton.offer,price:20});
+  await call(B,'close',{id:active.id,revision});
+  assert.equal((await catalog(B)).error,'unavailable');
+  const again = (await call(B,'request',{code})).connections[0];
+  revision = (await call(A,'approve',{...again,...terms})).connections[0].revision;
+  assert.equal((await catalog(B)).error,'unavailable');
+  assert.equal((await catalog(A)).items[0].price,27);
+  await db.exec(`
+    insert into store_listings(tenant_id,store_id,product_id,published) values ('${A}','${SH}','${P1}',1);
+    insert into product_units(tenant_id,product_id,name,factor,price,price_super_wholesale)
+      select '${A}','${P1}','Bulk '||i,i,100+i,i from generate_series(1,27) i;
+  `);
+  const hybrid = await catalog(A,'share',{store:SH,search:'Bulk '});
+  assert.equal(hybrid.shared,true);
+  const first = await catalog(B,'view',{search:'Bulk'});
+  const second = await catalog(B,'view',{search:'Bulk',page:1});
+  assert.equal(first.more,true);
+  assert.equal(second.more,false);
+  assert.equal(first.items.length,25);
+  assert.equal(second.items.length,2);
+  assert.equal(new Set([...first.items,...second.items].map(x=>x.offer)).size,27);
+  assert.equal(second.items[1].price,27);
+  await db.exec(`update stores set status='paused' where global_id='${SH}'`);
+  assert.equal((await catalog(B)).error,'unavailable');
+  assert.equal((await catalog(A,'stop')).shared,false);
+  } finally { await db.exec('rollback'); }
+});
+
+test("009: five independent businesses trade only with their direct partners", async () => {
+  await db.exec('begin');
+  try {
+    await installPrivateCatalog();
+    for (const file of ['2026-12-13c_b2b_orders.sql','2026-12-13d_b2b_receiving.sql',
+      '2026-12-13e_b2b_accounting.sql','2026-12-13f_b2b_network.sql']) {
+      const sql = fs.readFileSync(path.join(root,'supabase','migrations',file),'utf8');
+      await db.exec(sql);
+      if (file.includes('network')) await db.exec(sql);
+    }
+    const checks = await db.query(fs.readFileSync(path.join(root,'supabase/checks/2026-12-13f_b2b_network_checks.sql'),'utf8'));
+    assert.deepEqual(Object.values(checks.rows[0] as object),[true,true,true,true,true]);
+    let seq=0;
+    const uid = ()=>'90000000-0000-4000-8000-'+String(++seq).padStart(12,'0');
+    const roles=['manufacturer','importer','distributor','wholesaler','retailer'];
+    const shops=roles.map(role=>({role,who:uid(),store:uid(),product:uid(),code:''}));
+    const rpc = async (who:string,fn:string,cmd:string,p:any={}) =>
+      (await user(who,`select public.b2b_${fn}($1,$2::jsonb) result`,[cmd,JSON.stringify(p)]))[0].result;
+    const network = (who:string)=>rpc(who,'network','view');
+    assert.equal((await canExec('anon','public.b2b_network(text,jsonb)')).ok,false);
+    assert.equal((await network(uid())).error,'disabled');
+    for (const [i,s] of shops.entries()) {
+      await db.query("insert into tenants(global_id,name,online_license_type) values ($1,$2,'lifetime')",[s.who,s.role]);
+      await db.query("insert into settings values ($1,'commerce_enabled','1',null)",[s.who]);
+      await db.query("insert into stores(global_id,tenant_id,name,slug,mode,status) values ($1,$2,$3,$3,'wholesale','draft')",
+        [s.store,s.who,s.role]);
+      await db.query("insert into products(global_id,tenant_id,name,price,price_wholesale,stock,unit) values ($1,$2,'Water',10,$3,100,'carton')",
+        [s.product,s.who,3+i]);
+      await db.query("insert into store_listings(global_id,tenant_id,store_id,product_id,published) values ($1,$2,$3,$4,1)",
+        [uid(),s.who,s.store,s.product]);
+      s.code=(await rpc(s.who,'connections','join')).code;
+      assert.deepEqual((await network(s.who)).roles,[]);
+      for (const bad of [['admin'],[s.role,s.role],[null],'wholesaler']) {
+        assert.equal((await rpc(s.who,'network','roles',{revision:1,roles:bad})).error,'invalid');
+      }
+      const mine=await rpc(s.who,'network','roles',{revision:1,roles:i===2?['wholesaler','distributor']:[s.role],tenant_id:A});
+      assert.equal(mine.revision,2);
+      assert.equal((await rpc(s.who,'network','roles',{revision:1,roles:[]})).error,'stale');
+    }
+    const edges:string[]=[];
+    for (let i=0;i<4;i++) {
+      const s=shops[i], b=shops[i+1], outsider=shops[(i+2)%5].who;
+      const request=await rpc(b.who,'connections','request',{code:s.code});
+      const pending=request.connections.find((r:any)=>r.state==='pending');
+      const id=pending.id;
+      edges.push(id);
+      assert.equal((await network(b.who)).partners[id],undefined);
+      const approved=await rpc(s.who,'connections','approve',{id,revision:pending.revision,level:'wholesale',credit:5000,minimum:0,days:30});
+      const revision=approved.connections.find((r:any)=>r.id===id).revision;
+      const catalog=await rpc(s.who,'catalog','share',{id,revision,store:s.store});
+      const {offer,price}=catalog.items[0];
+      assert.equal(price,3+i);
+      const trade=(who:string,cmd:string,p:any)=>rpc(who,['ship','receive'].includes(cmd)?'fulfill':'trade',cmd,{id,request:uid(),...p});
+      const ordered=i===0?100:20;
+      const lines={[offer]:{qty:ordered,price}};
+      const {order}=await trade(b.who,'submit',{revision:catalog.revision,lines});
+      assert.equal((await network(s.who)).partners[id].submitted,1);
+      assert.equal((await trade(outsider,'detail',{order})).error,'unavailable');
+      assert.equal((await rpc(outsider,'account','list',{id})).error,'unavailable');
+      assert.equal((await network(outsider)).partners[id],undefined);
+      assert.equal((await trade(s.who,'confirm',{order,revision:1,lines})).state,'confirmed');
+      assert.equal((await network(b.who)).partners[id].confirmed,1);
+      const dispatch=await trade(s.who,'ship',{order,revision:2,lines:{[offer]:{qty:i?20:95,rest:'backorder'}},reason:'partial'});
+      const work=(await network(b.who)).partners[id];
+      assert.equal(work.in_transit,1);
+      assert.equal(work.backordered,i?0:1);
+      await trade(b.who,'receive',{order,revision:3,shipment:dispatch.event,lines:{[offer]:{qty:i?20:93,reason:'damaged'}}});
+      assert.equal((await network(s.who)).partners[id].in_transit,0);
+      for (const who of [s.who,b.who]) assert.equal((await rpc(who,'account','list',{id})).total,i?20*(3+i):279);
+    }
+    const middle=await network(shops[2].who);
+    assert.deepEqual(Object.keys(middle.partners).sort(),edges.slice(1,3).sort());
+    assert.deepEqual(middle.roles,['distributor','wholesaler']);
+    assert.deepEqual(middle.partners[edges[1]].roles,['importer']);
+    assert.ok(!JSON.stringify(middle).includes(shops[1].code));
+    const reverse=await rpc(shops[1].who,'connections','request',{code:shops[2].code});
+    const back=reverse.connections.find((r:any)=>r.state==='pending');
+    await rpc(shops[2].who,'connections','approve',{id:back.id,revision:back.revision,level:'retail',credit:0,minimum:0,days:0});
+    assert.equal(Object.keys((await network(shops[2].who)).partners).length,3);
+    await rpc(shops[1].who,'connections','close',{id:back.id,revision:back.revision+1});
+    assert.deepEqual(Object.keys((await network(shops[2].who)).partners).sort(),edges.slice(1,3).sort());
+    assert.deepEqual((await rpc(shops[2].who,'network','roles',{revision:2,roles:[]})).roles,[]);
+    assert.equal((await rpc(shops[2].who,'account','list',{id:edges[1]})).total,80);
+  } finally { await db.exec('rollback'); }
+});
+
+test("006/007/008: one shared order, revalidation, partial shipments, cancellation, expiration and safe retries", async () => {
+  await installPrivateCatalog();
+  const sql = fs.readFileSync(path.join(root,'supabase','migrations','2026-12-13c_b2b_orders.sql'),'utf8');
+  await db.exec(sql);
+  await db.exec(sql);
+  const checks = fs.readFileSync(path.join(root,'supabase/checks/2026-12-13c_b2b_orders_checks.sql'),'utf8');
+  const { rows } = await db.query(checks);
+  assert.deepEqual(Object.values(rows[0] as object),[true,true,true,true,true]);
+  const rpc = async (who:string, fn:string, cmd:string, payload:any = {}) =>
+    (await user(who,`select public.${fn}($1,$2::jsonb) result`,[cmd,JSON.stringify(payload)]))[0].result;
+  const connection = (who:string,cmd:string,payload?:any) => rpc(who,'b2b_connections',cmd,payload);
+  const { code } = await connection(A,'join');
+  await connection(B,'join');
+  const pending = (await connection(B,'request',{code})).connections[0];
+  const active = (await connection(A,'approve',{...pending,days:7,credit:100,minimum:15,level:'wholesale'})).connections[0];
+  const {id} = active;
+  const catalog = await rpc(A,'b2b_catalog','share',{id,store:SW,revision:active.revision});
+  const revision = catalog.revision;
+  const base = catalog.items.find((x:any)=>x.key==='base').offer;
+  const pack = catalog.items.find((x:any)=>x.unit==='Case').offer;
+  let seq=0;
+  const token = () => '00000000-0000-4000-9000-'+String(++seq).padStart(12,'0');
+  const trade = (who:string,cmd:string,p:any={}) => rpc(who,'b2b_trade',cmd,{id,request:token(),...p});
+  const third = token();
+  const draft = {revision,lines:{[base]:{qty:10,price:1.25},[pack]:{qty:1,price:27}}};
+  await assert.rejects(anon("select public.b2b_trade('list','{}')"),/permission denied/);
+  await assert.rejects(user(B,"select * from public.b2b_orders"),/permission denied/);
+  await assert.rejects(user(A,"select * from public.b2b_order_events"),/permission denied/);
+  assert.equal((await canExec('authenticated','public._b2b_quote(public.b2b_relationships,jsonb,boolean)')).ok,false);
+  assert.equal((await trade(A,'submit',draft)).error,'unavailable');
+  assert.equal((await trade(third,'list')).error,'unavailable');
+  assert.equal((await trade(B,'submit',{...draft,revision:0})).error,'stale');
+  assert.equal((await trade(B,'submit',{revision,lines:{[base]:{qty:10,price:1.25}}})).error,'below_minimum');
+  assert.equal((await trade(B,'submit',{revision,lines:{[base]:{qty:12,price:0}}})).error,'requote');
+  await db.exec(`update products set stock=0 where global_id='${P1}'`);
+  assert.equal((await trade(B,'submit',draft)).error,'requote');
+  await db.exec(`update products set stock=100 where global_id='${P1}'`);
+  const request = token();
+  const placed = await trade(B,'submit',{...draft,request});
+  assert.equal(placed.state,'submitted',JSON.stringify(placed));
+  const order = placed.order;
+  assert.equal((await trade(B,'submit',{...draft,request})).order,order);
+  assert.equal((await trade(B,'submit',{...draft,request,note:'different'})).error,'stale');
+  const list = await trade(A,'list');
+  assert.equal(list.orders.length,1);
+  assert.equal(list.orders[0].total_usd,39.5);
+  assert.equal((await trade(third,'detail',{order})).error,'unavailable');
+  const action = {order,revision:1,lines:{[base]:{qty:8},[pack]:{qty:1}}};
+  assert.equal((await trade(B,'confirm',action)).error,'unavailable');
+  assert.equal((await trade(A,'ship',action)).error,'unavailable');
+  assert.equal((await trade(A,'confirm',action)).error,'reason_required');
+  assert.equal((await trade(A,'confirm',{...action,reason:'short_stock'})).state,'confirmed');
+  assert.equal((await trade(B,'cancel',{order,revision:2,reason:'cancelled'})).error,'unavailable');
+  assert.equal((await trade(A,'confirm',action)).error,'stale');
+  const ship = {order,revision:2,request:token(),reason:'partial',
+    lines:{[base]:{qty:3,rest:'backorder'},[pack]:{qty:1}}};
+  assert.equal((await trade(A,'ship',{...ship,lines:{[base]:{qty:9},[pack]:{qty:1}}})).error,'excess');
+  assert.equal((await trade(A,'ship',ship)).state,'backordered');
+  assert.equal((await trade(A,'ship',ship)).replayed,true);
+  assert.equal((await trade(A,'ship',{...ship,request:token()})).error,'stale');
+  const second = await trade(A,'ship',{order,revision:3,reason:'reduced',
+    lines:{[base]:{qty:4,rest:'cancel'},[pack]:{qty:0}}});
+  assert.equal(second.state,'partial_cancel');
+  const detail = await trade(B,'detail',{order});
+  const line = detail.lines.find((x:any)=>x.offer===base);
+  assert.deepEqual([line.ordered,line.confirmed,line.shipped,line.cancelled,line.received],[10,8,7,1,0]);
+  assert.deepEqual(detail.history.map((x:any)=>x.quantities[base]),[10,8,3,4]);
+  assert.equal(detail.history[2].remainder[base],'backorder');
+  assert.equal(detail.history[3].remainder[base],'cancel');
+  assert.equal((await trade(A,'cancel',{order,revision:4,reason:'cancelled'})).error,'stale');
+  for (const [actor,cmd,expected] of [[A,'reject','rejected'],[B,'cancel','cancelled']]) {
+    const fresh = await trade(B,'submit',draft);
+    assert.equal((await trade(actor,cmd,{order:fresh.order,revision:1,reason:'cancelled'})).state,expected);
+  }
+  const timed = await trade(B,'submit',draft);
+  await db.query("update b2b_orders set expires_at=now()-interval '1 hour' where id=$1",[timed.order]);
+  assert.equal((await trade(A,'confirm',{...action,order:timed.order})).error,'stale');
+  assert.equal((await trade(B,'detail',{order:timed.order})).state,'expired');
+  const full = (await trade(B,'submit',draft)).order;
+  assert.equal((await trade(A,'confirm',{...draft,order:full,revision:1})).state,'confirmed');
+  assert.equal((await trade(A,'ship',{...draft,order:full,revision:2})).state,'shipped');
+  // Upgrade the existing 006 data in place, including a partially cancelled order.
+  const migration7 = fs.readFileSync(path.join(root,'supabase/migrations/2026-12-13d_b2b_receiving.sql'),'utf8');
+  await db.exec(migration7);
+  await db.exec(migration7);
+  const check7 = await db.query(fs.readFileSync(path.join(root,'supabase/checks/2026-12-13d_b2b_receiving_checks.sql'),'utf8'));
+  assert.deepEqual(Object.values(check7.rows[0] as object),[true,true,true,true,true]);
+  await assert.rejects(anon("select public.b2b_fulfill('receive','{}')"),/permission denied/);
+  await assert.rejects(user(B,"select public._b2b_trade_006('list','{}')"),/permission denied/);
+  const fulfill = (who:string,cmd:string,p:any) => rpc(who,'b2b_fulfill',cmd,{id,request:token(),...p});
+  const migration8 = fs.readFileSync(path.join(root,'supabase/migrations/2026-12-13e_b2b_accounting.sql'),'utf8');
+  await db.exec(migration8);
+  await db.exec(migration8);
+  const check8 = await db.query(fs.readFileSync(path.join(root,'supabase/checks/2026-12-13e_b2b_accounting_checks.sql'),'utf8'));
+  assert.deepEqual(Object.values(check8.rows[0] as object),[true,true,true,true,true]);
+  const account = (who:string,cmd='list',p:any={}) => rpc(who,'b2b_account',cmd,{id,...p});
+  await assert.rejects(anon("select public.b2b_account('list','{}')"),/permission denied/);
+  await assert.rejects(user(A,"select * from b2b_invoices"),/permission denied/);
+  await assert.rejects(user(B,"select * from b2b_allocations"),/permission denied/);
+  assert.equal((await account(third)).error,'unavailable');
+  assert.equal((await account(A)).total,0);
+  const newer = (await trade(B,'submit',draft)).order;
+  await trade(A,'confirm',{...draft,order:newer,revision:1});
+  const split = {...ship,order:newer,request:token()};
+  assert.equal((await trade(A,'ship',split)).error,'upgrade');
+  assert.equal((await fulfill(B,'ship',split)).error,'unavailable');
+  const dispatch = await fulfill(A,'ship',split);
+  assert.equal(dispatch.state,'backordered',JSON.stringify(dispatch));
+  assert.equal((await fulfill(A,'ship',split)).event,dispatch.event);
+  const count = {order:newer,revision:3,shipment:dispatch.event,request:token(),
+    lines:{[base]:{qty:2,reason:'damaged'},[pack]:{qty:1}}};
+  for (const who of [A,third]) assert.equal((await fulfill(who,'receive',count)).error,'unavailable');
+  assert.equal((await fulfill(B,'receive',{...count,shipment:detail.history[2].id})).error,'unavailable');
+  for (const [qty,error] of [[4,'excess'],[1,'reason_required'],[-1,'invalid']]) {
+    assert.equal((await fulfill(B,'receive',{...count,lines:{...count.lines,[base]:{qty}}})).error,error);
+  }
+  const receipt = await fulfill(B,'receive',count);
+  assert.equal(receipt.revision,4,JSON.stringify(receipt));
+  assert.equal((await fulfill(B,'receive',count)).replayed,true);
+  assert.equal((await fulfill(B,'receive',{...count,revision:4,request:token()})).error,'stale');
+  const remaining = await fulfill(A,'ship',{order:newer,revision:4,lines:{[base]:{qty:7},[pack]:{qty:0}}});
+  assert.equal(remaining.state,'shipped');
+  const counted = await trade(A,'detail',{order:newer});
+  assert.equal(counted.lines.find((x:any)=>x.offer===base).received,2);
+  assert.deepEqual(counted.receipts[dispatch.event],{event:receipt.event,shortages:{[base]:{qty:1,reason:'damaged'}}});
+  assert.equal((await fulfill(B,'receive',{order:newer,revision:5,shipment:remaining.event,
+    lines:{[base]:{qty:0,reason:'missing'},[pack]:{qty:0}}})).revision,6);
+  // Only the accepted two pieces and one carton are billable. Total loss creates no invoice.
+  const sellerView = await account(A);
+  assert.equal(sellerView.invoices.length,1);
+  const bill = sellerView.invoices[0];
+  assert.equal(bill.amount,29.5);
+  assert.equal(counted.terms.policy,'received');
+  assert.equal(Date.parse(bill.due)-Date.parse(bill.issued),7*86400000);
+  assert.notEqual((await account(B)).invoices[0].invoice,bill.invoice);
+  const ref = {receipt:receipt.event,revision:1};
+  assert.equal((await account(A,'post',{...ref,token:count.request})).error,'origin');
+  assert.equal((await account(B,'post',{...ref,token:count.request})).error,'party');
+  const customer=token(),supplier=token();
+  await db.query('update b2b_relationships set customer=$1,supplier=$2 where id=$3',[customer,supplier,id]);
+  assert.equal((await account(A,'post',{...ref,token:split.request,party:supplier})).error,'stale');
+  const aPost = await account(A,'post',{...ref,token:split.request,party:customer});
+  assert.equal(aPost.invoices[0].party,customer);
+  assert.ok(!JSON.stringify(aPost).includes(supplier));
+  const bPost = await account(B,'post',{...ref,token:count.request,party:supplier});
+  assert.equal(bPost.invoices[0].party,supplier);
+  assert.ok(!JSON.stringify(bPost).includes(customer));
+  const pay = {...ref,amount:'10.25',method:'cash'};
+  assert.equal((await account(A,'report',pay)).error,'unavailable');
+  assert.equal((await account(B,'report',{...pay,amount:30})).error,'excess');
+  assert.equal((await account(B,'report',pay)).revision,2);
+  assert.equal((await account(B,'report',pay)).error,'stale');
+  assert.equal((await account(A)).total,29.5);
+  assert.equal((await account(A,'post',{...ref,token:split.request,party:customer})).error,'stale');
+  const approval = {...ref,revision:2,payment:(await account(A)).invoices[0].payments[0].id};
+  assert.equal((await account(B,'accept',approval)).error,'unavailable');
+  assert.equal((await account(A,'accept',approval)).revision,3);
+  assert.equal((await account(A,'accept',approval)).error,'stale');
+  await db.query("update b2b_invoices set due=now()-interval '8 days' where receipt=$1",[ref.receipt]);
+  for (const who of [A,B]) {
+    const view = await account(who);
+    assert.deepEqual(view.aging,[19.25,0,0,0]);
+    assert.deepEqual([view.total,view.overdue,view.invoices[0].daysLate],[19.25,19.25,8]);
+  }
+  assert.equal((await account(B,'report',{...pay,revision:3,amount:19.25})).revision,4);
+  const last = (await account(A)).invoices[0].payments[1];
+  assert.equal((await account(A,'decline',{...ref,revision:4,payment:last.id})).revision,5);
+  assert.equal((await account(B)).total,19.25);
+  assert.equal((await account(B,'report',{...pay,revision:5,amount:19.25,method:'card'})).revision,6);
+  const replacement = (await account(A)).invoices[0].payments.find((x:any)=>x.status==='pending');
+  assert.equal((await account(A,'accept',{...ref,revision:6,payment:replacement.id})).revision,7);
+  assert.equal((await account(B)).total,0);
+  assert.equal((await account(B,'report',{...pay,revision:7,amount:1})).error,'excess');
+  await db.exec(`update products set price_wholesale=1.45 where global_id='${P1}'`);
+  const repeat = await trade(B,'repeat',{order,revision});
+  assert.equal(repeat.total,41.5);
+  assert.equal((await trade(B,'detail',{order})).total_usd,39.5);
+  assert.equal((await trade(B,'submit',draft)).error,'requote');
+  await connection(A,'close',{id,revision});
+  assert.equal((await trade(B,'repeat',{order,revision:revision+1})).error,'unavailable');
+  assert.equal((await trade(B,'detail',{order})).history.length,4);
+  assert.equal(Number((await db.query<any>("select stock from products where global_id=$1",[P1])).rows[0].stock),100);
+});

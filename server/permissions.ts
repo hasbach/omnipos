@@ -364,6 +364,30 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'GET', pattern: '/api/system/network-info', need: 'live_monitor.view' },
   // --- online store (specs/001-commerce-domain-foundation/contracts/backoffice-api.md) ---
   { method: 'GET', pattern: '/api/commerce/status', need: 'store.view' },
+  { method: 'POST', pattern: '/api/commerce/connections', need: { allOf: ['store.manage', 'parties.view', 'parties.edit'] } },
+  { method: 'POST', pattern: '/api/commerce/network', need: {
+    allOf: ['store.manage','parties.view','parties.edit','orders.view']
+  } },
+  { method: 'POST', pattern: '/api/commerce/resale', need: (req) => ({
+    allOf: ['store.manage','store.view','products.view','stock.view','orders.view','purchases.view',
+      ...(req.body?.cmd==='view'?[]:['store.publish'])]
+  }) },
+  { method: 'POST', pattern: '/api/commerce/account', need: (req) => ({
+    allOf: ['store.manage','parties.view','orders.view','invoices.view','purchases.view','cash_flow.view',
+      ...(req.body?.cmd==='list' ? [] : ['cash_flow.add','parties.edit']),
+      ...(req.body?.cmd==='post' ? ['invoices.edit','purchases.edit'] : [])]
+  }) },
+  { method: 'POST', pattern: '/api/commerce/trade', need: (req) => ({
+    allOf: ['store.manage', 'parties.view', 'parties.edit', 'orders.view',
+      ...(['list','detail'].includes(req.body?.cmd) ? [] : ['orders.manage']),
+      ...(['submit','repeat','receive'].includes(req.body?.cmd) ? ['purchases.edit'] : []),
+      ...(['ship','receive'].includes(req.body?.cmd) ? ['stock.adjust','products.view'] : [])]
+  }) },
+  { method: 'POST', pattern: '/api/commerce/catalog', need: (req) => ({
+    allOf: ['store.manage', 'parties.view', 'parties.edit',
+      ...(req.body?.cmd === 'view' ? [] : ['store.publish']),
+      ...(['price','reset'].includes(req.body?.cmd) ? ['products.edit'] : [])]
+  }) },
   { method: 'PUT', pattern: '/api/commerce/status', need: 'store.manage' },
   { method: 'GET', pattern: '/api/commerce/stores/:id/blocked-phones', need: 'orders.manage' },
   { method: 'POST', pattern: '/api/commerce/stores/:id/blocked-phones', need: 'orders.manage' },

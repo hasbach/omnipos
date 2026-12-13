@@ -2,6 +2,7 @@
 // the store, claim its web address, open / pause it, edit its details and display settings.
 // The public storefront itself is a later feature; this is the back office for it.
 import React, { useEffect, useState } from 'react';
+import { BusinessConnections } from './BusinessConnections';
 import { Copy, Eye, ExternalLink, Globe, ImagePlus, ShoppingCart, Store as StoreIcon, Trash2 } from 'lucide-react';
 import {
   Badge, Button, Card, CardBody, CardHeader, EmptyState, Field, Input, MoneyInput, NumberInput,
@@ -297,6 +298,8 @@ export function OnlineStoreSection() {
           )}
         </CardBody>
       </Card>
+
+      {enabled && canManage && can('parties.view') && can('parties.edit') && <BusinessConnections store={store?.global_id} resale={store?.mode==='wholesale' || store?.mode==='hybrid'} />}
 
       {enabled && !store && (
         <Card>

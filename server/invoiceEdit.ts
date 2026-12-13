@@ -125,6 +125,8 @@ export async function editTransaction(tenantId: number, id: number, body: EditTr
     archived = true;
   }
   if (!tx) throw new ValidationError("Transaction not found.", 404);
+  if (tx.terminal_id==='B2B' && tx.reference?.startsWith('B2B/'))
+    throw new ValidationError("Shared invoice is locked.",409,{code:'B2B_locked'});
   if (tx.type === 'refund') throw new ValidationError("A refund can't be edited — refund the delta instead.", 400);
 
   const items = Array.isArray(body.items) ? body.items : [];
@@ -645,7 +647,7 @@ export async function editTransaction(tenantId: number, id: number, body: EditTr
 // an archive row that simply took MAX(id)+1 would collide with a future live row and make the next
 // End-of-Day settlement fail with a UNIQUE constraint. Reserve the id in the live table's
 // AUTOINCREMENT sequence as well, so both tables move past it.
-function reserveSharedId(liveTable: 'transaction_items' | 'payments', archivedTable: string): number {
+export function reserveSharedId(liveTable: 'transaction_items' | 'payments', archivedTable: string): number {
   const seqRow = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = ?").get(liveTable) as any;
   const maxLive = (db.prepare(`SELECT IFNULL(MAX(id), 0) as m FROM ${liveTable}`).get() as any).m;
   const maxArch = (db.prepare(`SELECT IFNULL(MAX(id), 0) as m FROM ${archivedTable}`).get() as any).m;

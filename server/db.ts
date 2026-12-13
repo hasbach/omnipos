@@ -518,6 +518,14 @@ db.exec(`
     after_json TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
+  -- Local recovery journal. Only product stock syncs, never pending inventory actions.
+  CREATE TABLE IF NOT EXISTS b2b_stock_jobs (
+    tenant_id INTEGER NOT NULL, user_id INTEGER, order_id TEXT NOT NULL, relationship_id TEXT NOT NULL,
+    operation TEXT NOT NULL, client_key TEXT NOT NULL, request_id TEXT NOT NULL,
+    body TEXT NOT NULL, moves TEXT NOT NULL, event_id TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(tenant_id,client_key), UNIQUE(tenant_id,request_id), UNIQUE(tenant_id,event_id)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS b2b_stock_pending ON b2b_stock_jobs(tenant_id,order_id) WHERE event_id IS NULL;
   CREATE TABLE IF NOT EXISTS stock_adjustments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tenant_id INTEGER NOT NULL,

@@ -4,6 +4,7 @@
 // Never touches other tenants, and never touches the tenants row, users, settings, currencies,
 // printers or user_logs. EVERY statement below is scoped by tenant_id (child tables via their
 // parent's tenant) — this is destructive code, keep it that way.
+import { stockReset } from "./b2bStock.js";
 import fs from "fs";
 import path from "path";
 import { db, dbDir, logAction } from "./db.js";
@@ -192,6 +193,7 @@ function localDelete(t: number, scopes: ResetScope[], walkInId: number | null) {
     db.prepare("DELETE FROM transaction_edits WHERE tenant_id = ?").run(t);
     db.prepare("DELETE FROM cash_flow_edits WHERE tenant_id = ?").run(t);
     db.prepare("DELETE FROM stock_adjustments WHERE tenant_id = ?").run(t);
+    db.prepare("DELETE FROM b2b_stock_jobs WHERE tenant_id = ? AND event_id IS NOT NULL").run(t);
     db.prepare("DELETE FROM stakeholder_balance_log WHERE tenant_id = ?").run(t);
     for (const table of ['order_events', 'order_lines', 'orders']) db.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(t);
     for (const table of [
@@ -272,6 +274,10 @@ export function setupTenantResetRoutes(
       if (resetRunning) {
         throw new ValidationError("A reset is already running.", 409, { code: "RESET_IN_PROGRESS" });
       }
+      if (db.prepare("select 1 from b2b_stock_jobs where tenant_id=? and event_id is null").get(tenantId)) {
+        throw new ValidationError("Resolve pending inventory postings before resetting.",409,{code:"B2B_RESET_PENDING"});
+      }
+      stockReset.add(tenantId);
       resetRunning = true;
       try {
         // ---- stop the sync engine before anything else (waits for a cycle already in flight) ----
@@ -337,6 +343,7 @@ export function setupTenantResetRoutes(
           resumeSync();
         }
       } finally {
+        stockReset.delete(tenantId);
         resetRunning = false;
       }
     } catch (err: any) {

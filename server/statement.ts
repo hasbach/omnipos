@@ -190,7 +190,7 @@ function buildLedger(tenantId: number, stakeholderId: number | string): Ledger {
     // payment row (amount_original / currency stay as paid). Uses the same helper as the balance itself.
     const rows = events.slice(txStart);
     const residue = rows.reduce((s, e) => s + e.effect, 0);
-    if (Math.abs(residue) > 1e-9 && balanceEffectOfUnpaid(t.type, unpaidFromPaid(t.total_amount, paidByTx.get(key)?.[0]?.paid)) === 0) {
+    if (t.terminal_id !== 'B2B' && Math.abs(residue) > 1e-9 && balanceEffectOfUnpaid(t.type, unpaidFromPaid(t.total_amount, paidByTx.get(key)?.[0]?.paid)) === 0) {
       const last = [...rows].reverse().find((e) => PAYMENT_EVENT_TYPES.has(e.type));
       if (last) last.effect -= residue;
     }

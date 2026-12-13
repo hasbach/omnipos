@@ -223,12 +223,291 @@ test("delete: soft-deletes the store and its listings; gone from list and status
   assert.equal((await app.api("PUT", `/api/commerce/stores/${store.id}`, { ...s.as, body: { name: "Y" } })).body.code, "STORE_NOT_FOUND");
 });
 
+test("B2B API uses the active tenant and returns only its own party options", async () => {
+  const a = setup(), b = setup(), off = setup(false);
+  const session = await import("../server/session.js");
+  const endpoint = "/api/commerce/connections";
+  const request = (shop: typeof a, cmd = "list", payload = {}) =>
+    app.api("POST", endpoint, { ...shop.as, body: { cmd, payload } });
+  const insert = app.db.prepare("INSERT INTO stakeholders(tenant_id,name,type,global_id) VALUES (?,?,'customer',?)");
+  insert.run(a.tenantId,"Local","local-party");
+  insert.run(b.tenantId,"Private","other-party");
+  let calls = 0;
+  session.__setClientFactory(() => ({
+    auth: { setSession: async () => ({ data: {} }) },
+    rpc: async (fn: string, args: any) => {
+      calls++;
+      if (fn === "b2b_trade") {
+        assert.equal(args.cmd,"list");
+        assert.deepEqual(JSON.parse(JSON.stringify(args.payload)),{id:"test",revision:1});
+        return { data: { orders: [], more:false }, error:null };
+      }
+      if (fn === "b2b_catalog") {
+        assert.equal(args.cmd,"view");
+        assert.equal("level" in args.payload,false);
+        assert.equal("tenant_id" in args.payload,false);
+        return { data: { items: [], revision: 1 }, error: null };
+      }
+      assert.equal(fn,"b2b_connections");
+      assert.equal(args.cmd,"list");
+      return { data: { code: null, connections: [] }, error: null };
+    }
+  }) as any);
+  try {
+    await session.setActiveSession(a.tenantId,"test-global","shop@example.com",
+      { access_token: "fixture", refresh_token: "fixture" });
+    assert.equal((await request(off)).status,409);
+    assert.equal((await request(b)).status,503);
+    assert.equal((await request(a,"link",{party:"other-party"})).status,400);
+    assert.equal((await request(a,"invalid")).status,400);
+    const result = await request(a);
+    assert.equal(result.status,200);
+    assert.ok(result.body.parties.some((p:any) => p.global_id === "local-party"));
+    assert.ok(result.body.parties.every((p:any) => p.global_id !== "other-party" && !("balance" in p)));
+    assert.equal(calls,1);
+    const catalog = "/api/commerce/catalog";
+    const body = { cmd:"view",payload:{ id:"test",revision:1,level:"super_wholesale",tenant_id:b.tenantId } };
+    assert.equal((await app.api("POST",catalog,{...b.as,body})).status,503);
+    assert.equal((await app.api("POST",catalog,{...off.as,body})).status,409);
+    assert.equal((await app.api("POST",catalog,{...a.as,body})).status,200);
+    assert.equal(calls,2);
+    const trade = "/api/commerce/trade";
+    body.cmd = "list";
+    assert.equal((await app.api("POST",trade,{...b.as,body})).status,503);
+    assert.equal((await app.api("POST",trade,{...off.as,body})).status,409);
+    assert.equal((await app.api("POST",trade,{...a.as,body})).status,200);
+    body.cmd = "submit";
+    assert.equal((await app.api("POST",trade,{...a.as,body})).status,400);
+    assert.equal(calls,3);
+  } finally {
+    session.__resetSessionStateForTests();
+    session.__setClientFactory();
+  }
+});
+
+test("007: dispatch and receipt post only trusted base units once, with recovery after a lost reply", async () => {
+  const a = setup(), b = setup();
+  const session = await import("../server/session.js");
+  const crypto = await import("node:crypto");
+  const insert = app.db.prepare("insert into products(tenant_id,name,stock,price,global_id) values (?,'Water',50,1,?)");
+  const sku = crypto.randomUUID(), other = crypto.randomUUID(), listing = crypto.randomUUID();
+  const local = insert.run(a.tenantId,sku).lastInsertRowid;
+  insert.run(b.tenantId,other);
+  app.db.prepare("insert into store_listings(tenant_id,product_id,store_id,global_id) values (?,?,1,?)").run(a.tenantId,local,listing);
+  const offer = crypto.createHash('md5').update([listing,sku,'base',12,'pcs'].join(':')).digest('hex');
+  const order = crypto.randomUUID(), id = crypto.randomUUID();
+  let revision=2, lost=true;
+  const seen = new Map<string,any>();
+  session.__setClientFactory(() => ({
+    auth:{ setSession:async()=>({data:{}}) },
+    rpc:async(fn:string,{cmd,payload}:any)=>{
+      if (fn==='b2b_trade') return {data:{id:order,revision,receipts:{},lines:[{offer,listing,key:'base',factor:12,base:'pcs'}]}};
+      assert.equal(fn,'b2b_fulfill');
+      assert.equal('product' in payload.lines[offer],false);
+      if (!seen.has(payload.request)) seen.set(payload.request,{order,revision:++revision,event:crypto.randomUUID()});
+      if (lost) { lost=false; throw Error('response lost'); }
+      return {data:seen.get(payload.request)};
+    },
+  }) as any);
+  const post = (cmd:string,p:any) => app.api('POST','/api/commerce/trade',{...a.as,body:{cmd,payload:{order,id,revision,...p}}});
+  const stock = (tenant:number) => (app.db.prepare('select stock from products where tenant_id=? and name=?').get(tenant,'Water') as any).stock;
+  const action = (qty:number,product=sku) => ({request:crypto.randomUUID(),lines:{[offer]:{qty,product,factor:9999}}});
+  try {
+    await session.setActiveSession(a.tenantId,'test-global','shop@example.com',{access_token:'x',refresh_token:'y'});
+    assert.equal((await post('receive',action(1,other))).body.code,'B2B_mapping');
+    assert.equal((await post('ship',action(5))).body.code,'B2B_short_stock');
+    const dispatch = action(2);
+    assert.equal((await post('ship',dispatch)).body.code,'B2B_pending');
+    assert.equal(stock(a.tenantId),50);
+    const pending = (await post('detail',{})).body.pending;
+    assert.equal(pending.client_key,dispatch.request);
+    assert.deepEqual((await post('list',{})).body.pendingOrders,[order]);
+    assert.deepEqual((await post('list',{id:crypto.randomUUID()})).body.pendingOrders,[]);
+    assert.equal((await post('ship',action(1))).body.code,'B2B_pending');
+    assert.equal((await post('ship',{request:pending.client_key})).status,200);
+    assert.equal(stock(a.tenantId),26);
+    assert.equal((await post('ship',dispatch)).body.replayed,true);
+    assert.equal(stock(a.tenantId),26);
+    const receipt = {...action(1),shipment:crypto.randomUUID()};
+    assert.equal((await post('receive',receipt)).status,200);
+    assert.equal((await post('receive',receipt)).body.replayed,true);
+    assert.equal(stock(a.tenantId),38);
+    assert.deepEqual((await post('list',{})).body.pendingOrders,[]);
+    assert.equal(stock(b.tenantId),50);
+    const ledger = app.db.prepare('select delta,reason,user_id from stock_adjustments where tenant_id=? order by id').all(a.tenantId) as any[];
+    assert.deepEqual(ledger.map(x=>x.delta),[-24,12]);
+    assert.ok(ledger.every(x=>x.reason.includes(order) && x.user_id===a.admin));
+    assert.equal(seen.size,2);
+    assert.equal((app.db.prepare('select count(*) n from transactions where tenant_id=?').get(a.tenantId) as any).n,0);
+  } finally {
+    session.__resetSessionStateForTests();
+    session.__setClientFactory();
+  }
+});
+
+test("008: shared credit invoices, posted once, payments on live and archived twins, no second stock move",async()=>{
+  const session = await import("../server/session.js");
+  const {randomUUID:uuid} = await import("node:crypto");
+  const id=uuid(),order=uuid(),receipt=uuid(),shipment=uuid(),offer='unit';
+  const shopA=setup(),shopB=setup();
+  for (const [shop,selling] of [[shopA,true],[shopB,false]] as const) {
+    const {tenantId}=shop;
+    const party=uuid(),product=uuid(),invoice=uuid(),token=uuid(),event=selling?shipment:receipt;
+    const lines=[{offer,price:29.5,qty:2,unit:'Case',factor:12}];
+    const payments:any[]=[];
+    const bill={revision:1,party,order,invoice,receipt,shipment,lines,payments,amount:59,remaining:59,issued:'2026-12-10',due:'2026-12-17'};
+    app.db.prepare('insert into stakeholders(tenant_id,name,type,global_id) values (?,?,?,?)')
+      .run(tenantId,'Partner',selling?'customer':'supplier',party);
+    app.db.prepare("insert into products(tenant_id,name,stock,cost,price,global_id) values (?,'Water',27,2,3,?)").run(tenantId,product);
+    app.db.prepare(`insert into b2b_stock_jobs(tenant_id,order_id,relationship_id,operation,client_key,request_id,body,moves,event_id)
+      values (?,?,?,?,?,?,'{}',?,?)`).run(tenantId,order,id,selling?'ship':'receive',uuid(),token,JSON.stringify([{offers:[offer],product,cost:1.5}]),event);
+    const balance=()=> (app.db.prepare('select balance from stakeholders where tenant_id=? and global_id=?').get(tenantId,party) as any).balance;
+    const post=(e=event)=>app.api('POST','/api/commerce/account',{...shop.as,body:{cmd:'post',payload:{id,receipt,event:e,amount:1,party,revision:bill.revision}}});
+    session.__setClientFactory(()=>({
+      auth:{setSession:async()=>({data:{}})},
+      rpc:async(fn:string,args:any)=>{
+        assert.equal(fn,'b2b_account');
+        assert.equal(args.payload.token,token);
+        return {data:{selling,invoices:[bill]}};
+      }
+    }) as any);
+    try {
+      await session.setActiveSession(tenantId,'test-global','shop@example.com',{access_token:'x',refresh_token:'y'});
+      assert.equal((await post(uuid())).body.code,'B2B_origin');
+      lines[0].offer='unmapped';
+      assert.equal((await post()).body.code,'B2B_mapping');
+      assert.equal(balance(),0);
+      assert.equal(app.db.prepare('select id from transactions where tenant_id=? and global_id=?').get(tenantId,invoice),undefined);
+      lines[0].offer=offer;
+      const posted = await post();
+      assert.equal(posted.status,200,JSON.stringify(posted.body));
+      const tx=posted.body.invoice;
+      assert.equal((await post()).body.created,false);
+      assert.equal(balance(),-59);
+      const item=app.db.prepare('select quantity,unit_price,unit_cost from transaction_items where transaction_id=?').get(tx) as any;
+      assert.deepEqual(item,{quantity:24,unit_price:29.5/12,unit_cost:selling?1.5:29.5/12});
+      assert.equal((await app.api('DELETE','/api/transactions/'+tx,shop.as)).status,409);
+      payments.push({local:uuid(),amount:20,method:'cash',status:'accepted'});
+      bill.remaining=38;
+      assert.equal((await post()).body.code,'B2B_mismatch');
+      assert.equal(balance(),-59);
+      assert.equal(app.db.prepare('select id from payments where transaction_id=?').get(tx),undefined);
+      bill.remaining=39;
+      assert.equal((await post()).body.applied,1);
+      assert.equal((await post()).body.applied,0);
+      assert.equal(balance(),-39);
+      session.__resetSessionStateForTests();
+      const closed=await app.api('POST','/api/tenant/settlement',{...shop.as,body:{}});
+      assert.equal(closed.status,200,JSON.stringify(closed.body));
+      await session.setActiveSession(tenantId,'test-global','shop@example.com',{access_token:'x',refresh_token:'y'});
+      payments.push({local:uuid(),amount:38.99,method:'card',status:'accepted'});
+      bill.remaining=0.01;
+      const late = await post();
+      assert.equal(late.body.applied,1,JSON.stringify(late.body));
+      assert.ok(Math.abs(balance()+0.01)<1e-7);
+      payments.push({local:uuid(),amount:0.01,method:'cash',status:'accepted'});
+      bill.remaining=0;
+      assert.equal((await post()).body.applied,1);
+      assert.equal((await post()).body.applied,0);
+      assert.ok(Math.abs(balance())<1e-7);
+      assert.equal((app.db.prepare('select stock from products where tenant_id=? and global_id=?').get(tenantId,product) as any).stock,27);
+      assert.equal((app.db.prepare('select count(*) n from archived_payments where transaction_id=?').get(tx) as any).n,3);
+    } finally { session.__resetSessionStateForTests();session.__setClientFactory(); }
+  }
+});
+
+test("009: middle shop can prepare its own received SKU for resale without leaking upstream data or reposting stock",async()=>{
+  const s=setup(), other=setup(), off=setup(false);
+  const session=await import('../server/session.js');
+  const {randomUUID:uuid,createHash}=await import('node:crypto');
+  const store=await newStore(s.as,{name:'Local wholesale',mode:'wholesale'});
+  const foreign=await newStore(other.as,{name:'Other',mode:'hybrid'});
+  const resale=(cmd:string,params:any={},as=s.as)=>app.api('POST','/api/commerce/resale',{...as,body:{cmd,store:store.global_id,...params}});
+  const sku=uuid(),unrelated=uuid();
+  const add=app.db.prepare("insert into products(tenant_id,name,stock,price,unit,global_id) values (?,'Local water',0,7,'carton',?)");
+  const product=add.run(s.tenantId,sku).lastInsertRowid;
+  add.run(s.tenantId,unrelated);
+  assert.equal((await resale('view',{},off.as)).status,409);
+  assert.equal((await resale('view',{store:foreign.global_id})).status,409);
+  assert.equal((await resale('view',{},other.as)).status,409);
+  assert.equal((await resale('draft',{product:unrelated})).status,409);
+  const supplier=uuid(),buyer=uuid(),incoming=uuid(),outgoing=uuid();
+  const upstreamKey='upstream-private';
+  let downstream:any;
+  session.__setClientFactory(()=>({
+    auth:{setSession:async()=>({data:{}})},
+    rpc:async(fn:string,{cmd,payload}:any)=>{
+      if (fn==='b2b_network') {
+        assert.deepEqual(payload,{roles:['distributor','wholesaler'],revision:1});
+        return {data:{roles:payload.roles,revision:2,partners:{}}};
+      }
+      if (fn==='b2b_trade') return {data:{id:payload.order,revision:2,receipts:{},
+        lines:[payload.order===incoming?{offer:upstreamKey,base:'carton',factor:1}:downstream]}};
+      assert.equal(fn,'b2b_fulfill');
+      assert.ok(!JSON.stringify(payload).includes(sku));
+      return {data:{event:uuid(),order:payload.order,revision:3,state:'shipped'}};
+    }
+  }) as any);
+  try {
+    await session.setActiveSession(s.tenantId,'test-global','shop@example.com',{access_token:'x',refresh_token:'y'});
+    const roles=await app.api('POST','/api/commerce/network',{...s.as,body:{cmd:'roles',
+      payload:{roles:['distributor','wholesaler'],revision:1,tenant_id:other.tenantId}}});
+    assert.equal(roles.body.revision,2);
+    const trade=(cmd:string,p:any)=>app.api('POST','/api/commerce/trade',{...s.as,body:{cmd,payload:{request:uuid(),revision:2,...p}}});
+    assert.equal((await trade('receive',{id:supplier,order:incoming,shipment:uuid(),
+      lines:{[upstreamKey]:{qty:93,reason:'damaged',product:sku}}})).status,200);
+    const first=(await resale('view')).body;
+    assert.equal(first.items.length,1);
+    assert.equal(first.items[0].received,93);
+    assert.equal(first.items[0].published,null);
+    assert.equal((await resale('draft',{product:sku,published:true,price:1})).body.created,true);
+    assert.equal((await resale('draft',{product:sku})).body.created,false);
+    const listing=app.db.prepare('select global_id,published,title from store_listings where tenant_id=? and product_id=?').get(s.tenantId,product) as any;
+    assert.equal(listing.published,0);
+    assert.equal(listing.title,null);
+    app.db.prepare("update store_listings set title='My water',published=1 where tenant_id=? and product_id=?").run(s.tenantId,product);
+    assert.equal((await resale('draft',{product:sku})).body.created,false);
+    const offer=createHash('md5').update([listing.global_id,sku,'base',1,'carton'].join(':')).digest('hex');
+    downstream={offer,listing:listing.global_id,base:'carton',factor:1,key:'base'};
+    assert.equal((await trade('ship',{id:buyer,order:outgoing,lines:{[offer]:{qty:20}}})).status,200);
+    const report=(await resale('view',{search:'water'})).body;
+    assert.equal(report.items.length,1);
+    const x=report.items[0];
+    assert.deepEqual([x.stock,x.received,x.dispatched,x.published],[73,93,20,1]);
+    assert.ok(!JSON.stringify(report).includes(supplier));
+    assert.equal((await resale('view',{store:foreign.global_id},other.as)).body.items.length,0);
+    assert.equal((app.db.prepare('select price from products where tenant_id=? and id=?').get(s.tenantId,product) as any).price,7);
+    assert.equal((app.db.prepare('select count(*) n from stock_adjustments where tenant_id=?').get(s.tenantId) as any).n,2);
+  } finally {session.__resetSessionStateForTests();session.__setClientFactory();}
+});
+
 test("permissions: a cashier cannot create stores; every store route has a rule", async () => {
   const s = setup();
   const cashier = Number(app.db.prepare("INSERT INTO users (tenant_id, name, role, pin) VALUES (?, 'Cara', 'cashier', '5555')").run(s.tenantId).lastInsertRowid);
   const r = await app.api("POST", "/api/commerce/stores", { tenantId: s.tenantId, userId: cashier, body: { name: "X" } });
   assert.equal(r.status, 403);
+  for (const [route,cmd] of [['resale','draft'],['resale','view'],['network','roles'],['network','view']]) {
+    assert.equal((await app.api('POST','/api/commerce/'+route,{tenantId:s.tenantId,userId:cashier,body:{cmd}})).status,403);
+  }
+  for (const cmd of ['list','post','report','accept','decline']) {
+    assert.equal((await app.api('POST','/api/commerce/account',{tenantId:s.tenantId,userId:cashier,body:{cmd}})).status,403);
+  }
   const { findRule } = await import("../server/permissions.js");
+  const connections = "/api/commerce/connections";
+  assert.deepEqual(findRule("POST", connections)?.need, { allOf: ["store.manage", "parties.view", "parties.edit"] });
+  const denied = await app.api("POST", connections, { tenantId: s.tenantId, userId: cashier, body: { cmd: "join" } });
+  assert.equal(denied.status, 403);
+  const catalog = "/api/commerce/catalog";
+  for (const cmd of ["list","detail","submit","repeat","confirm","ship","receive","cancel","reject"]) {
+    assert.equal((await app.api("POST","/api/commerce/trade",{tenantId:s.tenantId,userId:cashier,body:{cmd}})).status,403);
+  }
+  for (const cmd of ["view","price","share","reset","stop"]) {
+    assert.equal((await app.api("POST",catalog,{tenantId:s.tenantId,userId:cashier,body:{cmd}})).status,403);
+  }
+  const need = findRule("POST",catalog)?.need;
+  assert.ok(typeof need === "function");
+  assert.deepEqual(need({body:{cmd:"price"}} as any),
+    {allOf:["store.manage","parties.view","parties.edit","store.publish","products.edit"]});
   const routes: [string, string, string][] = [
     ["GET", "/api/commerce/stores", "store.view"],
     ["POST", "/api/commerce/stores", "store.manage"],

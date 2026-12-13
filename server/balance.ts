@@ -33,6 +33,13 @@ export function unpaidRealMoney(txId: number, total: number, paymentsTable: 'pay
   const row = db.prepare(
     `SELECT IFNULL(SUM(amount / exchange_rate), 0) as paid FROM ${paymentsTable} WHERE transaction_id = ? AND ${REAL_MONEY_SQL}`
   ).get(txId) as any;
+  // Shared USD obligations must retain even a one-cent remainder on both sides.
+  const remainder = total - (row?.paid || 0);
+  if (remainder && Math.abs(remainder)<=PAID_TOLERANCE_USD+1e-9) {
+    const table = paymentsTable==='payments'?'transactions':'archived_transactions';
+    if (db.prepare(`select 1 from ${table} where id=? and terminal_id='B2B' and reference like 'B2B/%'`).get(txId))
+      return Math.round(remainder*10000)/10000;
+  }
   return unpaidFromPaid(total, row?.paid);
 }
 

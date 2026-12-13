@@ -387,7 +387,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
   setupCashAccountRoutes(app, authenticate, broadcast);
   setupPurchaseScanRoutes(app, authenticate);
   setupAssistantRoutes(app, authenticate);
-  setupCommerceRoutes(app, authenticate);
+  setupCommerceRoutes(app, authenticate, (tenantId,ids) =>
+    broadcast({ type:'PRODUCTS_UPDATED', stock:stockSnapshot(tenantId,ids) },tenantId));
   setupOrderRoutes(app, authenticate, broadcast);
   setupOrRoutes(app, authenticate, broadcast);
   // API Routes
@@ -1625,6 +1626,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       if (!original || original.tx.type !== 'sale') {
         return res.status(400).json({ error: "The referenced sale could not be found." });
       }
+      if (original.tx.terminal_id==='B2B' && original.tx.reference?.startsWith('B2B/'))
+        return res.status(409).json({code:'B2B_locked',error:'Shared invoice is locked.'});
       const states = refundLineStates(tenantId, original_transaction_id, original.items);
       refundAdjust = originalAdjustmentPcts(original);
       refundStakeholderId = original.tx.stakeholder_id ?? null;
@@ -2208,6 +2211,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     const tx = db.prepare("SELECT * FROM transactions WHERE id = ? AND tenant_id = ?").get(id, tenantId) as any;
     if (!tx) return res.status(404).json({ error: "Transaction not found" });
 
+    if (tx.terminal_id==='B2B' && tx.reference?.startsWith('B2B/'))
+      return res.status(409).json({code:'B2B_locked',error:'Shared invoice is locked.'});
     const assertDeleteAllowed = () => {
       // Optional guard: deleting a purchase/refund takes its stock back out — refuse if that would leave a
       // tracked product below zero.

@@ -8,6 +8,8 @@
 //  - Public (anonymous) reads go through cloud functions with an explicit field allow-list
 //    (supabase/migrations/2026-10-18_commerce_store_foundation.sql), never through raw tables.
 import { db, logAction } from './db.js';
+import { businessAccount } from './b2bAccounting.js';
+import { fulfill, pendingStock } from './b2bStock.js';
 import { callRpc } from './cloudCall.js';
 import { ValidationError, validationErrorBody } from './errors.js';
 import { tierUnitPrice, uomUnitPrice } from './pricing.js';
@@ -809,7 +811,7 @@ async function blockedPhoneRpc(tenantId: number, storeId: number, action: 'list'
   return { ok: true };
 }
 
-export function setupCommerceRoutes(app: any, authenticate: any) {
+export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (tenant:number,ids:number[])=>void = ()=>{}) {
   app.get('/api/commerce/status', authenticate, (req: any, res: any) => {
     res.json(commerceStatus(req.session.tenantId));
   });
@@ -834,6 +836,139 @@ export function setupCommerceRoutes(app: any, authenticate: any) {
     }
   };
   const id = (v: any) => Number(v);
+
+  app.post('/api/commerce/network', authenticate, handle(async (tenantId,userId,req)=>{
+    const {cmd,payload={}} = req.body ?? {};
+    if (!isCommerceEnabled(tenantId)) throw fail('Commerce disabled','B2B_disabled',undefined,409);
+    if (!['view','roles'].includes(cmd) || (cmd==='roles' &&
+        (!Number.isSafeInteger(payload?.revision) || !Array.isArray(payload.roles) || payload.roles.length>7 ||
+          payload.roles.some((s:unknown)=>typeof s!=='string' || s.length>24)))) {
+      throw fail('Invalid business roles','B2B_invalid');
+    }
+    const args = cmd==='roles'?{revision:payload.revision,roles:payload.roles}:{};
+    const result = await callRpc<{error?:string;revision:number;roles:string[]}>(tenantId,'b2b_network',{cmd,payload:args});
+    if (!result.ok || !result.value) throw fail('Network unavailable','B2B_offline',undefined,503);
+    if (result.value.error) throw fail('Network request declined','B2B_'+result.value.error,undefined,409);
+    if (cmd==='roles') logAction(tenantId,userId,'b2b_roles',JSON.stringify({revision:result.value.revision,roles:result.value.roles}));
+    return result.value;
+  }));
+
+  // Only this register's completed movements. Inventory stays authoritative in products.
+  app.post('/api/commerce/resale', authenticate, handle((tenantId,userId,req)=>{
+    if (!isCommerceEnabled(tenantId)) throw fail('Commerce disabled','B2B_disabled',undefined,409);
+    const { cmd,store,product,search='',page=0 } = req.body ?? {};
+    if (!['view','draft'].includes(cmd) || typeof store!=='string' || typeof search!=='string'
+        || search.length>100 || !Number.isSafeInteger(page) || page<0 || page>100000
+        || (cmd==='draft' && typeof product!=='string')) throw fail('Invalid request','B2B_invalid');
+    const shop = db.prepare(`select id,name from stores where tenant_id=? and global_id=? and deleted_at is null
+      and mode in ('wholesale','hybrid')`).get(tenantId,store) as {id:number;name:string}|undefined;
+    if (!shop) throw fail('Select a wholesale or hybrid store','B2B_store',undefined,409);
+    const products = `with moves as (
+      select json_extract(m.value,'$.product') sku,lower(trim(json_extract(m.value,'$.base'))) base,
+        sum(case when j.operation='receive' then json_extract(m.value,'$.delta') else 0 end) received,
+        sum(case when j.operation='ship' then -json_extract(m.value,'$.delta') else 0 end) dispatched
+      from b2b_stock_jobs j,json_each(j.moves) m
+      where j.tenant_id=@tenant and j.event_id is not null
+      group by 1,2 having received>0
+    )
+    select p.id,p.global_id product,p.name,coalesce(p.unit,'pcs') unit,p.stock,
+      round(m.received,6) received,round(m.dispatched,6) dispatched,
+      (select max(l.published) from store_listings l where l.tenant_id=p.tenant_id and l.store_id=@storeId
+        and l.product_id=p.id and l.deleted_at is null) published
+    from moves m join products p on p.global_id=m.sku and p.tenant_id=@tenant
+    where p.deleted_at is null and coalesce(p.is_bundle,0)=0 and coalesce(p.track_inventory,1)=1
+      and lower(trim(coalesce(p.unit,'pcs')))=m.base`;
+    const scope = {tenant:tenantId,storeId:shop.id};
+    if (cmd==='draft') return db.transaction(()=>{
+      const sku = db.prepare(products+' and p.global_id=@product').get({...scope,product}) as any;
+      if (!sku) throw fail('Received item unavailable','B2B_mapping',undefined,409);
+      // Never overwrite an existing price, title, publication setting or catalog.
+      if (sku.published!==null) return {created:false};
+      const listing = upsertListing(tenantId,userId,shop.id,sku.id,{published:false});
+      logAction(tenantId,userId,'b2b_resale_draft',JSON.stringify({store,product,listing:listing.id}));
+      return {created:true};
+    })();
+    const rows = db.prepare(products+` and (instr(lower(p.name),lower(@term))>0 or instr(p.barcode,@term)>0)
+      order by p.name collate nocase,p.id limit 11 offset @offset`).all({...scope,term:search.trim(),offset:page*10});
+    return {name:shop.name,items:rows.slice(0,10),more:rows.length>10};
+  }));
+
+  app.post('/api/commerce/account', authenticate, handle(async (tenantId,userId,req)=>{
+    if (!isCommerceEnabled(tenantId)) throw fail('Commerce disabled','B2B_disabled',undefined,409);
+    const {cmd,payload} = req.body ?? {};
+    return businessAccount(tenantId,userId,cmd,payload);
+  }));
+
+  app.post('/api/commerce/trade', authenticate, handle(async (tenantId, userId, req) => {
+    const { cmd, payload } = req.body ?? {};
+    const readOnly = ['list','detail','repeat'].includes(cmd);
+    if (!isCommerceEnabled(tenantId)) throw fail('Commerce disabled', 'B2B_disabled', undefined, 409);
+    if ((!readOnly && !['submit','confirm','ship','receive','cancel','reject'].includes(cmd))
+        || typeof payload?.id !== 'string' || (!readOnly && typeof payload.request !== 'string')
+        || (!['list','detail'].includes(cmd) && (!Number.isSafeInteger(payload.revision) || payload.revision < 1))) {
+      throw fail('Invalid order request', 'B2B_invalid');
+    }
+    if (cmd==='ship' || cmd==='receive') return fulfill(tenantId,userId,cmd,payload,ids=>stockChanged(tenantId,ids));
+    const { id, revision, request, order, page, lines, reason, note } = payload;
+    const result = await callRpc<{ error?: string; order?: string; revision?: number; replayed?: boolean }>(
+      tenantId, 'b2b_trade', { cmd, payload: { id, revision, request, order, page, lines, reason, note } });
+    if (!result.ok || !result.value) throw fail('Orders unavailable', 'B2B_offline', undefined, 503);
+    const value = result.value;
+    if (value.error) {
+      if (value.error === 'unavailable') logAction(tenantId, userId, 'b2b_order_denied', JSON.stringify({ id, order, cmd }));
+      throw fail('Order action declined', 'B2B_' + value.error, undefined, 409);
+    }
+    if (cmd==='list') {
+      const pending = db.prepare(`select order_id from b2b_stock_jobs
+        where tenant_id=? and relationship_id=? and event_id is null order by created_at`).all(tenantId,id) as {order_id:string}[];
+      return {...value,pendingOrders:pending.map(x=>x.order_id)};
+    }
+    if (cmd==='detail' && typeof order==='string') return { ...value, pending:pendingStock(tenantId,id,order) };
+    if (!readOnly && !value.replayed) logAction(tenantId, userId, 'b2b_order_' + cmd,
+      JSON.stringify({ id, order: value.order, revision: value.revision, request, reason }));
+    return value;
+  }));
+
+  app.post('/api/commerce/catalog', authenticate, handle(async (tenantId, userId, req) => {
+    const { cmd, payload } = req.body ?? {};
+    if (!isCommerceEnabled(tenantId)) throw fail('Commerce disabled', 'B2B_disabled', undefined, 409);
+    if (!['view','share','stop','price','reset'].includes(cmd) || !payload ||
+        typeof payload !== 'object' || Array.isArray(payload) || typeof payload.id !== 'string' ||
+        !Number.isSafeInteger(payload.revision) || payload.revision < 1) {
+      throw fail('Invalid catalog request', 'B2B_invalid');
+    }
+    // No buyer-supplied price level, supplier identity or role crosses this boundary.
+    const { id, revision, store, page, search, offer, price } = payload;
+    const result = await callRpc<{error?: string; revision: number; items: unknown[]}>(
+      tenantId, 'b2b_catalog', { cmd, payload: { id, revision, store, page, search, offer, price } });
+    if (!result.ok || !result.value) throw fail('Catalog unavailable', 'B2B_offline', undefined, 503);
+    if (result.value.error) throw fail('Catalog request declined', 'B2B_' + result.value.error, undefined, 409);
+    if (cmd !== 'view') logAction(tenantId, userId, 'b2b_catalog_' + cmd,
+      JSON.stringify({ id, revision, offer, price, store }));
+    return result.value;
+  }));
+
+  // Authority for mutual consent lives in the cloud. Never queue an approval offline.
+  app.post('/api/commerce/connections', authenticate, handle(async (tenantId, userId, req) => {
+    const { cmd, payload = {} } = req.body ?? {};
+    if (!isCommerceEnabled(tenantId)) throw fail('Commerce disabled', 'B2B_disabled', undefined, 409);
+    if (!['list','join','request','approve','reject','close','link'].includes(cmd)
+        || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw fail('Invalid request', 'B2B_invalid');
+    }
+    const parties = db.prepare(`SELECT global_id, name, type FROM stakeholders
+      WHERE tenant_id = ? AND deleted_at IS NULL AND global_id IS NOT NULL ORDER BY name`).all(tenantId) as
+      { global_id: string; name: string; type: string }[];
+    if (cmd === 'link' && !parties.some(p => p.global_id === payload.party)) {
+      throw fail('Unknown party', 'B2B_party');
+    }
+    const result = await callRpc<{error?: string; code: string | null; connections: unknown[]}>(
+      tenantId, 'b2b_connections', { cmd, payload });
+    if (!result.ok || !result.value) throw fail('Connections unavailable', 'B2B_offline', undefined, 503);
+    if (result.value.error) throw fail('Connection request declined', 'B2B_' + result.value.error, undefined, 409);
+    if (cmd !== 'list') logAction(tenantId, userId, 'b2b_' + cmd, JSON.stringify({ id: payload.id, revision: payload.revision }));
+    return { ...result.value, parties };
+  }));
 
   app.get('/api/commerce/stores/:id/blocked-phones', authenticate, handle((t, _u, req) =>
     blockedPhoneRpc(t, id(req.params.id), 'list')));

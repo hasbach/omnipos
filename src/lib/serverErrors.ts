@@ -179,6 +179,10 @@ export function translateServerError(err: unknown, t: Translate): string {
       return t('err_reset_needs_cloud', 'Connect to the internet and log in, then retry. The cloud copy must be deleted too.');
     case 'RESET_CLOUD_FAILED':
       return t('err_reset_cloud_failed', 'The cloud copy could not be deleted. Nothing was deleted on this computer. Check the connection and retry.');
+    case 'B2B_locked':
+      return t('account_locked','Shared invoice is locked.');
+    case 'B2B_RESET_PENDING':
+      return t('trade_busy_product', 'Resolve pending inventory postings first.');
     case 'RESET_IN_PROGRESS':
       return t('err_reset_in_progress', 'A reset is already running.');
     case 'CORRECTION_REASON_REQUIRED':
