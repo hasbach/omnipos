@@ -97,6 +97,7 @@ function AuthScreen({
               />
             </Field>
 
+            <a className="block text-sm underline" href="mailto:hsalloum60@gmail.com?subject=OmniPOS%20account%20help">{t('account_help','Forgot password? Contact the super admin')}</a>
             {authError && (
               <div className="p-3 bg-danger-soft border border-danger/20 rounded-lg text-danger text-xs text-center">
                 {authError}

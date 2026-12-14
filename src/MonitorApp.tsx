@@ -169,7 +169,8 @@ function MonitorAppInner() {
                 />
               </div>
 
-              {authError && (
+              <a className="block text-sm underline" href="mailto:hsalloum60@gmail.com?subject=OmniPOS%20account%20help">{t('account_help','Forgot password? Contact the super admin')}</a>
+            {authError && (
                 <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-500 text-xs text-center">
                   {authError}
                 </div>

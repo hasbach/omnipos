@@ -1,3 +1,4 @@
+import type {PendingPurchase} from './PurchaseQueue';
 import { PurchaseScan } from './PurchaseScan';
 import React, { forwardRef, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Plus, Search, Trash2 } from 'lucide-react';
@@ -80,6 +81,7 @@ export interface InvoiceEditorProps {
   /** New invoice type, or the type of the invoice being edited (fetched, but pass a hint if known). */
   txType: 'sale' | 'purchase';
   editingId: number | null;
+  pending?: PendingPurchase;
   products: Product[];
   stakeholders: Stakeholder[];
   currencies: CurrencyRow[];
@@ -99,7 +101,7 @@ function nowLocalDateTime(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function InvoiceEditor({ open, onClose, txType, editingId, products, stakeholders, currencies, onSaved }: InvoiceEditorProps) {
+export function InvoiceEditor({ open, onClose, txType, editingId, pending, products, stakeholders, currencies, onSaved }: InvoiceEditorProps) {
   const { t } = useI18n();
   const toast = useToast();
   const confirm = useConfirm();
@@ -124,6 +126,10 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const staged=isPurchase && !editingId;
+  const [failedSave,setFailedSave]=useState(false);
+  const [documentRow,setDocumentRow]=useState<PendingPurchase>();
+  const finalized=staged && documentRow?.state==='finalized';
   const [archived, setArchived] = useState(false);
 
   const [partyId, setPartyId] = useState<number | ''>('');
@@ -154,7 +160,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
         if (Array.isArray(rows) && rows.length > 0) {
           setCashAccounts(rows);
           const def = rows.find((a) => a.is_default === 1) || rows[0];
-          setNewPayAccountId(String(def.id));
+          setNewPayAccountId(pending?.data.newPayAccountId || String(def.id));
         }
       })
       .catch(() => {});
@@ -193,7 +199,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
   const fmt = (usd: number) => formatMoney(usd * rate, entryCur);
 
   // Default new payments to the invoice's entry currency.
-  useEffect(() => { setNewPayCurrency(entryCurrency); }, [entryCurrency]);
+  useEffect(() => { if(!(staged && pending?.data.newPayAmount && entryCurrency===pending.data.entryCurrency))setNewPayCurrency(entryCurrency); }, [entryCurrency]);
 
   const party = stakeholders.find((s) => s.id === partyId) || null;
 
@@ -217,18 +223,23 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
     [isPurchase, partyId, lockedPos],
   );
 
-  // Linking is always an explicit choice (default "None"): an unrelated purchase from the same
-  // supplier must never settle a PO lock. Drop a selection that no longer belongs to the supplier.
-  useEffect(() => {
-    if (!isPurchase || editingId) return;
-    setLinkedPoId((prev) => (prev && supplierLockedPos.some((p) => String(p.id) === prev) ? prev : ''));
-    setLinkedPoFinal(true);
-  }, [isPurchase, editingId, supplierLockedPos]);
-
   useEffect(() => {
     if (!open) return;
     setDirty(false);
     setFieldErrors({});
+    setFailedSave(false);setDocumentRow(staged ? pending : undefined);
+    setLinkedPoId('');setLinkedPoFinal(true);setProductSearch('');
+    if(staged && pending){
+      const d=pending.data;
+      setArchived(false);setBaseBalance(null);setLoading(false);
+      setPartyId(d.partyId);setEntryCurrency(d.entryCurrency);setSavedRate(d.entryCurrency==='USD'?null:d.rate);
+      setReference(d.reference);setNotes(d.notes);setPriceLevel(normalizeLevel(d.priceLevel));
+      setLines(d.lines);setPayments(d.payments);setGlobalDiscount(d.globalDiscount);setGlobalTax(d.globalTax);
+      setLinkedPoId(d.linkedPoId);setLinkedPoFinal(d.linkedPoFinal);
+      setNewPayAmount(d.newPayAmount||0);setNewPayMethod(d.newPayMethod||'cash');
+      setNewPayCurrency(d.newPayCurrency||d.entryCurrency);setDateTime(nowLocalDateTime());
+      return;
+    }
     if (editingId) {
       setLoading(true);
       api.get(`/api/transactions/${editingId}`).then((tx) => {
@@ -294,7 +305,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
       setNewPayMethod('cash');
       setNewPayCurrency('USD');
     }
-  }, [open, editingId]);
+  }, [open, editingId, pending]);
 
   // Default the customer's price level when a party is picked fresh (new invoice only).
   useEffect(() => {
@@ -472,7 +483,44 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
     setDirty(true);
   };
 
+  const purchaseAction = async (action:'save'|'finalize'|'receive'|'reopen') => {
+    if(saving)return;
+    if(action==='finalize' && !validate())return;
+    if(action==='finalize' && newPayAmount>0){toast.error(t('pd_unadded'));return}
+    if(action==='receive' && !await confirm({title:t('pd_receive_title'),description:t('pd_receive_hint'),confirmLabel:t('pd_receive')}))return;
+    setSaving(true);
+    try{
+      let row=documentRow;
+      if(action==='save'||action==='finalize'){
+        const data={partyId,lines,payments,newPayAmount,newPayMethod,newPayCurrency,newPayAccountId,globalDiscount,globalTax,notes,reference,entryCurrency,rate,
+          priceLevel:priceLevelsEnabled?priceLevel:'retail',linkedPoId,linkedPoFinal};
+        row=await postJson<PendingPurchase>('/api/purchase-drafts',{id:row?.id,revision:row?.revision,data});
+        setDocumentRow(row);setFailedSave(false);setDirty(false);
+        if(action==='save'){toast.success(t('pd_saved'));onClose();return}
+      }
+      if(!row)return;
+      const result=await postJson('/api/purchase-drafts/'+row.id+'/'+action,
+        {revision:row.revision,user_id:currentUserId(),terminalId:getTerminalId()});
+      if(action==='receive'){
+        toast.success(t('pur_marked_received','Purchase order marked as received.'));
+        setDirty(false);onSaved(result.id);return;
+      }
+      setDocumentRow({...row,...result});
+      if(action==='finalize')toast.success(t('pd_finalized'));
+    }catch(err:any){
+      setFailedSave(true);
+      const message=translateServerError(err,t)||err.message;
+      toast.error(message);
+      if(err instanceof ApiFieldError&&err.field)setFieldErrors(prev=>({...prev,[err.field!]:message}));
+    }finally{setSaving(false)}
+  };
+
   const handleClose = async () => {
+    if(saving)return;
+    if(staged && dirty && !finalized){
+      if(failedSave && await confirm({title:t('pd_leave'),description:t('inv_editor_unsaved_desc'),confirmLabel:t('pd_leave'),variant:'danger'})){onClose();return}
+      await purchaseAction('save');return;
+    }
     if (dirty) {
       const ok = await confirm({
         title: t('inv_editor_unsaved_title', 'Discard unsaved changes?'),
@@ -506,6 +554,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
   };
 
   const handleSave = async () => {
+    if(staged)return purchaseAction('finalize');
     if (!validate()) return;
 
     setSaving(true);
@@ -554,7 +603,6 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
           price_level: priceLevelsEnabled ? priceLevel : 'retail',
           notes,
           reference,
-          ...(isPurchase && linkedPoId ? { or_po_commitment_id: Number(linkedPoId), or_po_final: linkedPoFinal } : {}),
         };
         const res = await postJson('/api/transactions', body);
         toast.success(t('inv_editor_created_toast', 'Invoice #{id} created.').replace('{id}', String(res.id)));
@@ -577,31 +625,43 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
       open={open}
       onClose={handleClose}
       size="full"
-      title={editingId
+      title={staged && documentRow ? t("pd_"+documentRow.state)+" #"+documentRow.id : editingId
         ? t('inv_editor_edit_title', 'Edit invoice #{id}').replace('{id}', String(editingId))
         : (isPurchase ? t('inv_editor_new_purchase_title', 'New purchase invoice') : t('inv_editor_new_sale_title', 'New sale invoice'))}
-      footer={
+      footer={staged ? <>
+        {(!dirty||finalized||failedSave)&&<Button variant="ghost" disabled={saving} onClick={handleClose}>{t('pd_close')}</Button>}
+        {finalized ? <>
+          <Button variant="secondary" disabled={saving} onClick={()=>purchaseAction('reopen')}>{t('pd_reopen')}</Button>
+          <Button variant="primary" loading={saving} onClick={()=>purchaseAction('receive')}>{t('pd_receive')}</Button>
+        </> : <>
+          <Button variant="secondary" disabled={saving} onClick={()=>purchaseAction('save')}>{t('pd_save')}</Button>
+          <Button variant="primary" loading={saving} onClick={handleSave}>{t('pd_finalize')}</Button>
+        </>}
+      </> : (
         <>
           <Button variant="secondary" onClick={handleClose}>{t('inv_editor_cancel', 'Cancel')}</Button>
           <Button variant="primary" loading={saving} onClick={handleSave}>
             {editingId ? t('inv_editor_save', 'Save') : t('inv_editor_save_new', 'Finalize invoice')}
           </Button>
-        </>
+        </>)
       }
     >
+      {staged && <div className="mb-3 rounded-lg bg-accent-soft p-3 text-sm text-text">
+        {finalized ? t('pd_final_hint')+' '+formatMoney(documentRow!.total!,USD) : t('pd_hint')}
+      </div>}
       {loading ? (
         <div className="py-16 text-center text-sm text-text-3">…</div>
       ) : (
-        <div className="grid grid-cols-3 gap-6">
+        <div inert={finalized||saving} className="grid grid-cols-3 gap-6">
           <div className="col-span-2 space-y-4">
-            {isPurchase && !editingId && <PurchaseScan
+            {staged && !finalized && <PurchaseScan
               key={String(open)}
               products={products}
               suppliers={parties}
               currencies={currencies}
               onApply={draft => {
                 setLines(draft.lines);
-                setPartyId(draft.supplier);
+                setPartyId(draft.supplier);setLinkedPoId('');setLinkedPoFinal(true);
                 // The purchase is recorded today (POST keeps its own date); the supplier's date goes in the notes.
                 setNotes(t('scan_invoice_date_note', 'Supplier invoice date: {date}').replace('{date}', draft.date));
                 setReference(draft.reference);
@@ -635,7 +695,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
                   }))}
                   placeholder={t('inv_editor_party_placeholder')}
                   invalid={!!fieldErrors.stakeholder_id}
-                  onChange={(v) => { changePartyRate(v ? Number(v) : ''); setPartyId(v ? Number(v) : ''); setDirty(true); clearFieldError('stakeholder_id'); }}
+                  onChange={(v) => { setLinkedPoId('');setLinkedPoFinal(true); changePartyRate(v ? Number(v) : ''); setPartyId(v ? Number(v) : ''); setDirty(true); clearFieldError('stakeholder_id'); }}
                 />
                 {party && (
                   <p className="text-xs text-text-3">
@@ -667,7 +727,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
                 >
                   <Select
                     value={linkedPoId}
-                    onChange={(e) => setLinkedPoId(e.target.value)}
+                    onChange={(e) => {setLinkedPoId(e.target.value);setDirty(true)}}
                     options={[
                       { value: '', label: t('or_link_locked_po_none', 'None — not linked to a PO') },
                       ...supplierLockedPos.map((po) => ({
@@ -680,7 +740,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
                     <Checkbox
                       className="mt-2 text-xs"
                       checked={linkedPoFinal}
-                      onChange={(e) => setLinkedPoFinal(e.target.checked)}
+                      onChange={(e) => {setLinkedPoFinal(e.target.checked);setDirty(true)}}
                       label={t('or_link_locked_po_final', 'Last delivery for this PO (close it and release the unused lock)')}
                     />
                   )}
@@ -920,7 +980,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, products, stak
                 <p className="text-xs text-text-3">{t('inv_editor_available_store_credit', 'Available balance: {amount}').replace('{amount}', formatMoney(availableStoreCredit, USD))}</p>
               )}
               <div className="grid grid-cols-3 gap-1.5">
-                <MoneyInput value={newPayAmount} onChange={(v) => { setNewPayAmount(v); clearFieldError('payments'); }} className="col-span-1" />
+                <MoneyInput value={newPayAmount} onChange={(v) => { setNewPayAmount(v); if(staged)setDirty(true); clearFieldError('payments'); }} className="col-span-1" />
                 <Select value={newPayMethod} onChange={(e) => setNewPayMethod(e.target.value as PaymentMethod)} options={[
                   { value: 'cash', label: t('inv_editor_payment_method_cash', 'Cash') },
                   { value: 'card', label: t('inv_editor_payment_method_card', 'Card') },

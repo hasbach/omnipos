@@ -1,3 +1,4 @@
+import { publishMonitor } from './monitorSummary.js';
 import { callRpc } from './cloudCall.js';
 import { db } from './db.js';
 import { getActiveSession } from './session.js';
@@ -353,7 +354,9 @@ const PULL_TABLES = [
 ];
 
 // Should the active tenant sync at all? Seed/super-admin accounts have no cloud business data.
-export function syncableTenant(email: string): boolean {
+export function syncableTenant(email: string, globalId?:string,localId?:number): boolean {
+  if(email==='demo@example.com' && globalId && localId)
+    return !!db.prepare('SELECT 1 FROM _migrations WHERE name=?').get('cloud_demo_'+globalId+'_'+localId);
   return !['hasbach', 'demo@example.com', 'admin@example.com'].includes(email);
 }
 
@@ -1184,7 +1187,7 @@ function runSyncCycle(now: number = Date.now()): Promise<void> {
 export function runSyncCycleAt(now: number): Promise<void> { return runSyncCycle(now); }
 async function runSyncCycleInner(now: number) {
   const session = getActiveSession();
-  if (!session || !session.globalId || !syncableTenant(session.email)) return;
+  if (!session || !session.globalId || !syncableTenant(session.email,session.globalId,session.localId)) return;
   await purgeTombstonedFromCloud(session.client, session.localId);
   const pushesBefore = requestCounts.push;
   await pushToCloud(session.client, session.localId);
@@ -1221,7 +1224,7 @@ export function forceInitialSync(): Promise<void> {
 }
 async function forceInitialSyncInner() {
   const session = getActiveSession();
-  if (!session || !session.globalId || !syncableTenant(session.email)) return;
+  if (!session || !session.globalId || !syncableTenant(session.email,session.globalId,session.localId)) return;
   console.log('[SYNC] Forcing initial pull for tenant...');
   await purgeTombstonedFromCloud(session.client, session.localId);
   await pullFromCloud(session.client, session.localId, session.globalId);
@@ -1239,7 +1242,7 @@ export function forcePushToCloud(): Promise<void> {
 }
 async function forcePushToCloudInner() {
   const session = getActiveSession();
-  if (!session || !session.globalId || !syncableTenant(session.email)) return;
+  if (!session || !session.globalId || !syncableTenant(session.email,session.globalId,session.localId)) return;
   await pushToCloud(session.client, session.localId);
 }
 
@@ -1272,7 +1275,7 @@ export function startSyncEngine(options: { onPulled?: (event: Pulled) => void } 
     }
     // "Still connected" heartbeat (server/syncHealth.ts): throttled to one tiny update per 10 minutes.
     const session = getActiveSession();
-    if (!syncPaused && session && syncableTenant(session.email)) await maybeHeartbeat(session);
+    if (!syncPaused && session && syncableTenant(session.email,session.globalId,session.localId)) { await maybeHeartbeat(session); void publishMonitor(session); }
   }, SYNC_INTERVAL_MS);
   timer.unref?.();
   return timer;

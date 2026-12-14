@@ -1,3 +1,4 @@
+import { PurchaseQueue, type PendingPurchase } from './invoices/PurchaseQueue';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Plus } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -53,6 +54,7 @@ export default function InvoiceManagement() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorType, setEditorType] = useState<'sale' | 'purchase'>('sale');
+  const [pending,setPending]=useState<PendingPurchase>();
   const [editorId, setEditorId] = useState<number | null>(null);
 
   const fetchRows = () => {
@@ -103,7 +105,7 @@ export default function InvoiceManagement() {
   const openDetail = (id: number) => { setDetailId(id); setDetailOpen(true); };
   const openEditor = (type: 'sale' | 'purchase', id: number | null) => {
     setEditorType(type);
-    setEditorId(id);
+    setPending(undefined); setEditorId(id);
     setEditorOpen(true);
     setDetailOpen(false);
   };
@@ -203,6 +205,9 @@ export default function InvoiceManagement() {
         }
       />
 
+      {can('purchases.edit') && <PurchaseQueue open={editorOpen} suppliers={stakeholders}
+        resume={row=>{openEditor('purchase',null);setPending(row)}}/>}
+
       <Toolbar
         actions={
           <>
@@ -268,6 +273,7 @@ export default function InvoiceManagement() {
         onClose={() => setEditorOpen(false)}
         txType={editorType}
         editingId={editorId}
+        pending={pending}
         products={products}
         stakeholders={stakeholders}
         currencies={currencies}

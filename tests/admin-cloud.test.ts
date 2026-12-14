@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+
+test('admin maintenance guards identity, confirmation, sessions, storage and tenant boundaries',async()=>{
+ const db=new PGlite();
+ const sql=readFileSync('supabase/migrations/2026-12-13g_admin_monitor.sql','utf8');
+ const id=(i:number)=>'00000000-0000-4000-8000-'+String(i).padStart(12,'0');
+ const admin=id(1),target=id(2),sid=id(3);
+ try{
+ await db.exec(`
+ create role anon;create role authenticated;
+ create schema auth;create schema storage;create schema extensions;
+ create table storage.objects(name text,bucket_id text,owner_id text);
+ create table auth.sessions(id uuid,user_id uuid,created_at timestamptz);
+ create table auth.users(id uuid,email text,encrypted_password text,recovery_token text,recovery_sent_at timestamp,reauthentication_token text,updated_at timestamp);
+ create function auth.uid() returns uuid language sql as $$select '${admin}'::uuid$$;
+ create function auth.jwt() returns jsonb language sql as $$select '{"session_id":"${sid}","amr":[{"method":"password"}]}'::jsonb$$;
+ create function public.is_super_admin() returns boolean language sql as $$select true$$;
+ create function extensions.crypt(text,text) returns text language sql as $$select md5($1||$2)$$;
+ create function extensions.gen_salt(text,integer) returns text language sql as $$select 'test'::text$$;
+ create table tenants(global_id uuid primary key,email text,password text,updated_at timestamp);
+ insert into tenants values('${admin}','hasbach'),('${target}','demo@sample.invalid');
+ insert into auth.users values('${admin}','hsalloum60+superadmin@gmail.com'),('${target}','demo@sample.invalid');
+ insert into auth.sessions values('${sid}','${admin}',now()-interval '10 minutes'),(gen_random_uuid(),'${target}',now());
+ create table b2b_allocations(receipt uuid);
+ create table b2b_invoices(receipt uuid,tenant_id uuid,buyer_id uuid);
+ create table b2b_orders(id uuid,tenant_id uuid,buyer_id uuid);
+ create table b2b_order_events(order_id uuid);
+ create table b2b_relationships(tenant_id uuid,buyer_id uuid);
+ create table b2b_profiles(tenant_id uuid);
+ create table order_counters(store_id uuid);
+ create table transaction_items(transaction_id uuid);
+ create table payments(transaction_id uuid);
+ create table product_barcodes(product_id uuid);
+ `);
+ const tables=sql.split('foreach tbl in array array[')[1].split(']')[0].match(/[a-z_]+/g)!;
+ for(const name of tables.filter(t=>t!=='monitor_snapshot'))await db.exec('create table '+name+'(tenant_id uuid,global_id uuid)');
+ await db.exec(sql);
+ await db.exec(`insert into products values('${admin}',gen_random_uuid()),('${target}',gen_random_uuid())`);
+ const command=(op:string,email='demo@sample.invalid',who=target)=>db.query<{result:any}>(`select admin_manage_business($1,$2,$3,$4) result`,[who,email,op,'sample-password']);
+ await assert.rejects(command('delete'),/Fresh/);
+ await db.exec("update auth.sessions set created_at=now()");
+ await assert.rejects(command('delete','hasbach',admin),/mismatch/);
+ await assert.rejects(command('delete','wrong'),/mismatch/);
+ await assert.rejects(command('other'),/Invalid operation/);
+ await command('password');
+ assert.equal((await db.query('select * from auth.sessions')).rows.length,1);
+ assert.equal((await db.query('select * from tenants t join auth.users u on t.global_id=u.id and t.password=u.encrypted_password')).rows.length,1);
+ await db.exec(`insert into storage.objects values('${target}/test','store-images','${target}')`);
+ assert.deepEqual((await command('delete')).rows[0].result.paths,[target+'/test']);
+ assert.equal((await db.query("select * from tenants")).rows.length,2);
+ await db.exec("delete from storage.objects");
+ assert.ok((await command('delete')).rows[0].result.done);
+ assert.deepEqual((await db.query('select tenant_id from products')).rows,[{tenant_id:admin}]);
+ assert.deepEqual((await db.query("select email from tenants")).rows,[{email:'hasbach'}]);
+ assert.equal((await db.query('select * from auth.users')).rows.length,1);
+ }finally{await db.close()}
+});

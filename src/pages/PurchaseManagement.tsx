@@ -1,3 +1,4 @@
+import { PurchaseQueue, type PendingPurchase } from './invoices/PurchaseQueue';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Plus, Truck } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -41,6 +42,7 @@ export default function PurchaseManagement() {
   const [detailId, setDetailId] = useState<number | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
+  const [pending,setPending]=useState<PendingPurchase>();
   const [editorId, setEditorId] = useState<number | null>(null);
 
   const [priceRows, setPriceRows] = useState<PriceSuggestionRow[]>([]);
@@ -85,7 +87,7 @@ export default function PurchaseManagement() {
   const totalOutstanding = Math.max(0, totalSpent - totalPaid);
 
   const openDetail = (id: number) => { setDetailId(id); setDetailOpen(true); };
-  const openEditor = (id: number | null) => { setEditorId(id); setEditorOpen(true); setDetailOpen(false); };
+  const openEditor = (id: number | null) => { setPending(undefined); setEditorId(id); setEditorOpen(true); setDetailOpen(false); };
 
   const handleMarkReceived = async (id: number) => {
     try {
@@ -202,6 +204,9 @@ export default function PurchaseManagement() {
         }
       />
 
+      {can('purchases.edit') && <PurchaseQueue open={editorOpen} suppliers={suppliers}
+        resume={row=>{openEditor(null);setPending(row)}}/>}
+
       <div className="grid grid-cols-3 gap-3">
         <div className="rounded-[var(--radius-card)] border border-border bg-surface p-4">
           <p className="text-xs font-medium uppercase tracking-[0.04em] text-text-3">{t('inv_footer_totals', 'Totals')}</p>
@@ -273,6 +278,7 @@ export default function PurchaseManagement() {
         onClose={() => setEditorOpen(false)}
         txType="purchase"
         editingId={editorId}
+        pending={pending}
         products={products}
         stakeholders={suppliers}
         currencies={currencies}

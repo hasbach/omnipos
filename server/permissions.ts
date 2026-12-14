@@ -330,6 +330,10 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'POST', pattern: '/api/purchase-scan', need: 'purchases.edit' },
   { method: 'POST', pattern: '/api/purchase-scan/mappings', need: 'purchases.edit' },
   // --- purchases ---
+  { method:'GET', pattern:'/api/purchase-drafts', need:'purchases.edit' },
+  { method:'GET', pattern:'/api/purchase-drafts/:id', need:'purchases.edit' },
+  { method:'POST', pattern:'/api/purchase-drafts', need:'purchases.edit' },
+  { method:'POST', pattern:'/api/purchase-drafts/:id/:action', need:'purchases.edit' },
   { method: 'GET', pattern: '/api/purchases', need: 'purchases.view' },
   { method: 'GET', pattern: '/api/purchases/:id', need: 'purchases.view' },
   { method: 'PUT', pattern: '/api/purchases/:id/receive', need: 'purchases.edit' },
@@ -361,6 +365,7 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'POST', pattern: '/api/print/arabic-test', need: 'settings.manage' },
   { method: 'POST', pattern: '/api/print/test', need: 'settings.manage' },
   { method: 'GET', pattern: '/api/logs', need: 'logs.view' },
+  { method: 'GET', pattern: '/api/monitor/summary', need: {allOf:['live_monitor.view','cash_flow.view','purchases.view']} },
   { method: 'GET', pattern: '/api/system/network-info', need: 'live_monitor.view' },
   // --- online store (specs/001-commerce-domain-foundation/contracts/backoffice-api.md) ---
   { method: 'GET', pattern: '/api/commerce/status', need: 'store.view' },

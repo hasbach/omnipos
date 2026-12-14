@@ -65,6 +65,9 @@ export async function createTestApp(options: { broadcast?: (data: any, tenantId:
   setupRoutes(app, wss, broadcast, authenticate);
 
   const server = http.createServer(app);
+  // Large synchronous SQLite fixtures can outlive the default five-second idle socket.
+  // Keep the test connection open across setup. Endpoint timing assertions are unchanged.
+  server.keepAliveTimeout = 60_000;
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as any).port;
   const baseUrl = `http://127.0.0.1:${port}`;

@@ -180,6 +180,7 @@ function localDelete(t: number, scopes: ResetScope[], walkInId: number | null) {
     // children first, each via its own parent's tenant
     db.prepare("DELETE FROM payments WHERE transaction_id IN (SELECT id FROM transactions WHERE tenant_id = ?)").run(t);
     db.prepare("DELETE FROM transaction_items WHERE transaction_id IN (SELECT id FROM transactions WHERE tenant_id = ?)").run(t);
+    db.prepare("DELETE FROM purchase_drafts WHERE tenant_id = ?").run(t);
     db.prepare("DELETE FROM transactions WHERE tenant_id = ?").run(t);
     db.prepare("DELETE FROM archived_payments WHERE transaction_id IN (SELECT id FROM archived_transactions WHERE tenant_id = ?)").run(t);
     db.prepare("DELETE FROM archived_transaction_items WHERE transaction_id IN (SELECT id FROM archived_transactions WHERE tenant_id = ?)").run(t);

@@ -1,6 +1,7 @@
+import { MonitorFigures, type Figures } from '../components/MonitorFigures';
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Globe, Monitor, Users, Wallet, Zap } from 'lucide-react';
+import { Globe, Monitor, Zap } from 'lucide-react';
 import { Badge, EmptyState, PageHeader, StatCard } from '../components/ui';
 import { useI18n } from '../intl/index';
 import { formatMoney, formatTime, transactionTypeLabel, partyDisplayName } from '../lib/format';
@@ -30,28 +31,26 @@ export default function LiveMonitor() {
   const [activities, setActivities] = useState<Activity[]>([]);
   const [activeTerminals, setActiveTerminals] = useState<Record<string, TerminalCart>>({});
   const [tenant, setTenant] = useState<Tenant | null>(null);
-  const [stats, setStats] = useState({ todayTotal: 0, todayCount: 0, activeUsers: new Set<string>() });
+  const [stats,setStats]=useState<Figures>();
+  const [failed,setFailed]=useState(false);
 
   useEffect(() => {
     api.get<Tenant>('/api/auth/me').then(setTenant).catch(() => {});
 
-    api.get<Activity[]>('/api/reports/daily-sales').then((data) => {
-      setActivities(data || []);
-      const total = (data || []).reduce((acc, a) => acc + a.total_amount, 0);
-      const users = new Set((data || []).map((a) => a.user_name || ''));
-      setStats({ todayTotal: total, todayCount: (data || []).length, activeUsers: users });
-    }).catch(() => {});
-
-    const handleSync = (e: any) => {
-      const data = e.detail;
-      if (data.type === 'TRANSACTIONS_UPDATED' && data.transaction) {
-        const newTx = data.transaction as Activity;
-        setActivities((prev) => [newTx, ...prev].slice(0, 50));
-        setStats((prev) => ({
-          todayTotal: prev.todayTotal + newTx.total_amount,
-          todayCount: prev.todayCount + 1,
-          activeUsers: new Set([...Array.from(prev.activeUsers), newTx.user_name || '']),
-        }));
+    let version=0;
+    const refresh=()=>{
+      const current=++version;
+      api.get<{activities:Activity[];summary:Figures}>('/api/monitor/summary').then(data=>{
+        if(current!==version)return;
+        setActivities(data.activities);setStats(data.summary);setFailed(false);
+      }).catch(()=>{if(current===version)setFailed(true)});
+    };
+    refresh();
+    const timer=setInterval(refresh,30000);
+    const handleSync=(e:any)=>{
+      const data=e.detail;
+      if (['TRANSACTIONS_UPDATED','CASH_FLOW_UPDATED','CASH_ACCOUNTS_UPDATED','DATA_SYNCED'].includes(data.type)) refresh();
+      if (data.type==='TRANSACTIONS_UPDATED' && data.transaction) {
         setActiveTerminals((prev) => {
           const next = { ...prev };
           delete next[data.terminalId];
@@ -81,7 +80,7 @@ export default function LiveMonitor() {
     };
 
     window.addEventListener('pos-sync', handleSync);
-    return () => window.removeEventListener('pos-sync', handleSync);
+    return () => {version++; clearInterval(timer); window.removeEventListener('pos-sync', handleSync)};
   }, []);
 
   const isOnlineExpired =
@@ -116,10 +115,8 @@ export default function LiveMonitor() {
 
       <AccessLinksCard tenantEmail={tenant?.email} />
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <StatCard label={t('fin_lm_sales_today', 'Sales Today')} icon={Wallet} value={formatMoney(stats.todayTotal, { code: 'USD', symbol: '$' })} />
-        <StatCard label={t('fin_lm_transactions', 'Transactions')} icon={Zap} value={stats.todayCount} />
-        <StatCard label={t('fin_lm_active_staff', 'Active Staff')} icon={Users} value={stats.activeUsers.size} />
+      <MonitorFigures data={stats} failed={failed}/>
+      <div>
         <StatCard label={t('fin_lm_active_terminals', 'Active Terminals')} icon={Monitor} value={Object.keys(activeTerminals).length} />
       </div>
 

@@ -1,3 +1,4 @@
+import { TenantMaintenance } from '../components/TenantMaintenance';
 import React, { useState, useEffect } from 'react';
 import { 
   Users, 
@@ -194,6 +195,7 @@ export default function SuperAdminDashboard() {
               )}
             </div>
 
+            <TenantMaintenance tenant={tenant} refresh={fetchTenants}/>
             <div className="grid md:grid-cols-3 gap-6 mt-6">
               {/* Local Software License */}
               <div className="space-y-3 p-4 bg-app-bg/50 rounded-xl border border-app-border">

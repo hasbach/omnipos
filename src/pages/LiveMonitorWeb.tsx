@@ -1,3 +1,4 @@
+import { cloudDay } from '../lib/monitorFallback';
 import React, { useState, useEffect } from 'react';
 import { Zap, Globe, WifiOff } from 'lucide-react';
 import { registerSync, MONITOR_STALE_MS } from '../lib/registerHealth';
@@ -6,19 +7,15 @@ import { supabase } from '../lib/supabase';
 import { Tenant } from '../types';
 import { useI18n } from '../intl/index';
 import { formatMoney, formatDateTime, partyDisplayName } from '../lib/format';
-import { normalizeCloudTimestamp, localMidnight, computeMonitorStats, monitorUserKey, MonitorStatRow } from '../lib/liveMonitorStats';
-
-// Today's stats rows are read in pages of this size (PostgREST caps a single response at 1000 rows).
-const STATS_PAGE_SIZE = 1000;
+import { MonitorFigures, type Figures } from '../components/MonitorFigures';
+import { normalizeCloudTimestamp } from '../lib/liveMonitorStats';
 
 export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
   const { t, lang } = useI18n();
   const [activities, setActivities] = useState<any[]>([]);
-  const [stats, setStats] = useState({
-    todayTotal: 0,
-    todayCount: 0,
-    activeUsers: new Set<string>(),
-  });
+  const [stats,setStats]=useState<Figures>();
+  const [failed,setFailed]=useState(false);
+  const [updated,setUpdated]=useState<string>();
 
   // Register heartbeat (src/lib/registerHealth.ts): warn when the figures below may be stale because
   // no register has reached the cloud for a while.
@@ -27,107 +24,43 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
   });
 
   useEffect(() => {
-    let lastFetchAt = 0;
-    const fetchTodayData = async () => {
-      lastFetchAt = Date.now();
-      supabase.from('tenants').select('synced_at, current_version').eq('global_id', tenant.global_id).single()
-        .then(({ data }) => { if (data) setHeartbeat(data as any); }, () => {});
-      const today = localMidnight();
-
-      // Feed: only the 50 rows on screen, with the names embedded.
-      const { data, error } = await supabase
-        .from('transactions')
-        .select(`
-          local_id, global_id, type, total_amount, currency, created_at,
-          users ( name ),
-          stakeholders ( name )
-        `)
-        .eq('tenant_id', tenant.global_id)
-        .order('created_at', { ascending: false })
-        .limit(50);
-
-      if (error) {
-        console.error('Error fetching data:', error);
-        return;
-      }
-
-      if (data) {
-        const formatted = data.map((tx: any) => ({
-          ...tx,
-          created_at: normalizeCloudTimestamp(tx.created_at),
-          user_name: tx.users?.name || t('web_unknown_user', 'Unknown'),
-          stakeholder_name: tx.stakeholders?.name
-        }));
-        setActivities(formatted);
-      }
-
-      // Today's stats: a narrow, embed-free query for today's rows only (no 1000-row cap).
-      const statRows: MonitorStatRow[] = [];
-      for (let from = 0; ; from += STATS_PAGE_SIZE) {
-        const { data: page, error: statsError } = await supabase
-          .from('transactions')
-          .select('total_amount, user_id, created_at')
-          .eq('tenant_id', tenant.global_id)
-          .gte('created_at', today.toISOString())
-          .order('created_at', { ascending: true })
-          .range(from, from + STATS_PAGE_SIZE - 1);
-        if (statsError) {
-          console.error('Error fetching today stats:', statsError);
-          return;
+    let version=0, lastFallback=0;
+    setStats(undefined);setActivities([]);setUpdated(undefined);
+    const refresh=async()=>{
+      if(document.hidden)return;
+      const current=++version;
+      try {
+        const [register,feed,snapshot]=await Promise.all([
+          supabase.from('tenants').select('synced_at,current_version').eq('global_id',tenant.global_id).single(),
+          supabase.from('transactions').select('local_id,global_id,type,total_amount,currency,created_at,users(name),stakeholders(name)')
+            .eq('tenant_id',tenant.global_id).is('deleted_at',null).order('created_at',{ascending:false}).limit(50),
+          supabase.from('monitor_snapshot').select('summary,updated_at').eq('tenant_id',tenant.global_id).single()
+        ]);
+        if(current!==version)return;
+        if(register.data)setHeartbeat(register.data);
+        if(feed.data)setActivities(feed.data.map((tx:any)=>({...tx,created_at:normalizeCloudTimestamp(tx.created_at),
+          user_name:tx.users?.name||t('web_unknown_user','Unknown'),stakeholder_name:tx.stakeholders?.name})));
+        if(snapshot.data){
+          setStats(snapshot.data.summary);setUpdated(snapshot.data.updated_at);
+        }else if(Date.now()-lastFallback>=60000){
+          const daily=await cloudDay(tenant.global_id);
+          if(current!==version)return;
+          lastFallback=Date.now();
+          setStats(daily);setUpdated(undefined);
         }
-        statRows.push(...((page || []) as MonitorStatRow[]));
-        if (!page || page.length < STATS_PAGE_SIZE) break;
-      }
-      setStats(computeMonitorStats(statRows, today));
+        setFailed(!!(snapshot.error||register.error||feed.error));
+      }catch{if(current===version)setFailed(true)}
     };
-
-    fetchTodayData();
-
-    // No timer polling (it would burn Supabase egress while nobody looks): live updates arrive over
-    // the realtime channel below. A hidden tab/PWA can miss events, so refresh once when it becomes
-    // visible again, at most every MIN_REFRESH_MS.
-    const MIN_REFRESH_MS = 30_000;
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastFetchAt >= MIN_REFRESH_MS) fetchTodayData();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-
-    // Subscribe to Real-time Inserts
-    const channel = supabase.channel('monitor-transactions')
-      .on('postgres_changes', { 
-        event: 'INSERT', 
-        schema: 'public', 
-        table: 'transactions',
-        filter: `tenant_id=eq.${tenant.global_id}`
-      }, async (payload) => {
-        const newTx = payload.new;
-        
-        // Fetch user and stakeholder names for the new tx since payload only has FKs
-        const { data: user } = await supabase.from('users').select('name').eq('global_id', newTx.user_id).single();
-        const { data: stakeholder } = newTx.stakeholder_id ? await supabase.from('stakeholders').select('name').eq('global_id', newTx.stakeholder_id).single() : { data: null };
-
-        const formattedTx = {
-          ...newTx,
-          created_at: normalizeCloudTimestamp(newTx.created_at),
-          user_name: user?.name || t('web_unknown_user', 'Unknown'),
-          stakeholder_name: stakeholder?.name
-        };
-
-        // A sale just arrived from a register, so it is syncing right now.
-        setHeartbeat(prev => ({ ...prev, synced_at: new Date().toISOString() }));
-        setActivities(prev => [formattedTx, ...prev].slice(0, 50));
-        setStats(prev => ({
-          todayTotal: prev.todayTotal + newTx.total_amount,
-          todayCount: prev.todayCount + 1,
-          activeUsers: new Set([...Array.from(prev.activeUsers), monitorUserKey(newTx.user_id)])
-        }));
-      })
+    void refresh();
+    const timer=setInterval(refresh,30000);
+    let debounce:ReturnType<typeof setTimeout>;
+    const schedule=()=>{clearTimeout(debounce);debounce=setTimeout(refresh,750)};
+    document.addEventListener('visibilitychange',schedule);
+    const channel=supabase.channel('monitor-'+tenant.global_id)
+      .on('postgres_changes',{event:'*',schema:'public',table:'transactions',filter:'tenant_id=eq.'+tenant.global_id},schedule)
+      .on('postgres_changes',{event:'*',schema:'public',table:'monitor_snapshot',filter:'tenant_id=eq.'+tenant.global_id},schedule)
       .subscribe();
-
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      supabase.removeChannel(channel);
-    };
+    return ()=>{version++;clearInterval(timer);clearTimeout(debounce);document.removeEventListener('visibilitychange',schedule);supabase.removeChannel(channel)};
   }, [tenant.global_id]);
 
   const isOnlineExpired = tenant.email !== 'hasbach' && (tenant.online_license_type !== 'lifetime' && (!tenant.online_license_expiry || new Date(tenant.online_license_expiry) < new Date()));
@@ -156,22 +89,7 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
           <span>{t('web_register_stale', 'The register has not synced since {time}. Figures here may be out of date — check the register PC and its internet connection.').replace('{time}', formatDateTime(regSync.lastAt, lang))}</span>
         </div>
       )}
-      {/* Real-time Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-6">
-        <div className="p-5 sm:p-8 bg-app-surface border border-app-border rounded-2xl sm:rounded-3xl shadow-sm min-w-0">
-          <p className="text-[10px] font-black uppercase opacity-50 tracking-widest mb-1">{t('web_sales_today', 'Sales Today')}</p>
-          <p className="text-2xl sm:text-4xl font-black font-mono truncate">{formatMoney(stats.todayTotal, { code: 'USD', symbol: '$' })}</p>
-        </div>
-        <div className="p-5 sm:p-8 bg-app-surface border border-app-border rounded-2xl sm:rounded-3xl shadow-sm min-w-0">
-          <p className="text-[10px] font-black uppercase opacity-50 tracking-widest mb-1">{t('web_transactions', 'Transactions')}</p>
-          <p className="text-2xl sm:text-4xl font-black font-mono truncate">{stats.todayCount}</p>
-        </div>
-        <div className="p-5 sm:p-8 bg-app-surface border border-app-border rounded-2xl sm:rounded-3xl shadow-sm min-w-0">
-          <p className="text-[10px] font-black uppercase opacity-50 tracking-widest mb-1">{t('web_active_staff', 'Active Staff')}</p>
-          <p className="text-2xl sm:text-4xl font-black font-mono truncate">{stats.activeUsers.size}</p>
-        </div>
-      </div>
-
+      <MonitorFigures data={stats} updated={updated} failed={failed}/>
       {/* Activity Feed */}
       <div className="bg-app-surface border border-app-border rounded-2xl sm:rounded-[40px] overflow-hidden shadow-xl">
         <div className="p-4 sm:p-8 border-b border-app-border flex flex-wrap items-center justify-between gap-2 bg-app-bg/10">

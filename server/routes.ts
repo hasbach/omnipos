@@ -1,3 +1,5 @@
+import { advancePurchase, setupPurchaseDrafts } from './purchaseDrafts.js';
+import { monitorSummary } from './monitorSummary.js';
 import { writeProductFields } from './productEditFields.js';
 import { setupLbpRateAlertRoutes, refreshLbpRateBriefing } from './lbpRateAlertData.js';
 import { setupAssistantRoutes } from './assistant/routes.js';
@@ -285,6 +287,10 @@ async function establishLogin(
   let cloudUserId: string | null = null;
   try {
     const { data, error } = await anonSupabase.auth.signInWithPassword({ email: loginEmail, password });
+    // A definitive rejection must not fall back to an obsolete cached password.
+    if (error && error.status >= 400 && error.status < 500 && error.status !== 408) {
+      return {ok:false,status:401,error:'Invalid email or password',tenant:null};
+    }
     if (!error && data.session && data.user) {
       cloudSession = { access_token: data.session.access_token, refresh_token: data.session.refresh_token };
       cloudUserId = data.user.id;
@@ -309,6 +315,16 @@ async function establishLogin(
       return { ok: false, status: 500, error: 'Signed in, but could not load your business profile.', tenant: null };
     }
 
+    // Keep built-in sample products on this device. Never upload them into a shared demo.
+    const cloudDemo = cloudTenant.email === 'demo@example.com';
+    if (cloudDemo) {
+      const seed=db.prepare("SELECT id,global_id FROM tenants WHERE email=?").get(cloudTenant.email) as any;
+      if(seed && (seed.global_id!==cloudTenant.global_id || !syncableTenant(cloudTenant.email,cloudTenant.global_id,seed.id))){
+        const localKey=randomUUID();
+        forgetCloudSession(seed.id);
+        db.prepare("UPDATE tenants SET email=?,global_id=? WHERE id=?").run('offline-'+localKey+'@example.invalid',localKey,seed.id);
+      }
+    }
     // Upsert into local SQLite (source of truth for the offline POS).
     const existing = db.prepare("SELECT id FROM tenants WHERE global_id = ? OR email = ?")
       .get(cloudTenant.global_id, cloudTenant.email) as any;
@@ -323,8 +339,9 @@ async function establishLogin(
       localId = Number(insert.lastInsertRowid);
     }
 
+    if(cloudDemo) db.prepare("INSERT OR IGNORE INTO _migrations(name) VALUES (?)").run('cloud_demo_'+cloudTenant.global_id+'_'+localId);
     const isSuperAdmin = cloudTenant.email === SUPER_ADMIN_AUTH_EMAIL || cloudTenant.email === SUPER_ADMIN_LOGIN;
-    const isSeed = ['demo@example.com', 'admin@example.com'].includes(cloudTenant.email);
+    const isSeed = !syncableTenant(cloudTenant.email,cloudTenant.global_id,localId);
 
     // Register the authenticated session so sync + admin endpoints can act as this tenant.
     await setActiveSession(localId, cloudTenant.global_id, cloudTenant.email, cloudSession);
@@ -521,7 +538,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       state,
       email: tenant.email,
       // false for accounts that never sync (super admin, demo seeds): the POS shows no sync warnings.
-      cloudSync: syncableTenant(tenant.email),
+      cloudSync: syncableTenant(tenant.email,tenant.global_id,tenant.id),
       // Last confirmed contact with the cloud, persisted across restarts (server/syncHealth.ts).
       lastCloudOkAt: getLastCloudOk(tenantId),
       lastPushAt: times.lastPushAt,
@@ -607,6 +624,10 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       available_version: null,
       scheduled_update_at: null
     });
+  });
+
+  app.get('/api/monitor/summary', authenticate, (req:any,res)=>{
+    res.json(monitorSummary(req.session.tenantId));
   });
 
   // Super-admin: list ALL tenants from the cloud (not just those mirrored locally), scoped by
@@ -1539,7 +1560,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     }
   });
 
-  app.post("/api/transactions", authenticate, async (req: any, res) => {
+  const postTransaction = async (req: any, res: any) => {
     const tenantId = req.session.tenantId;
     const { stakeholder_id, user_id, items, currency, exchange_rate, payments, discount, tax, terminalId, original_transaction_id, price_level, notes, reference } = req.body;
     // The POS checkout has never sent `type` (it relied on the INSERT's `type || 'sale'` default),
@@ -2008,7 +2029,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
         storedDiscount?.value || null,
         storedTax?.type || null,
         storedTax?.value || null,
-        'completed',
+        req.purchaseStage ? 'received' : 'completed',
         termId,
         termSeq,
         type === 'refund' ? original_transaction_id : null,
@@ -2135,10 +2156,17 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
         });
       }
 
+      if (req.purchaseStage) advancePurchase(tenantId,req.purchaseStage,finalTotal,Number(transactionId));
       return transactionId;
     });
 
     try {
+      if (req.purchaseStage?.action==='finalize') {
+        // Exercise the same invoice validation in a rollback-only transaction.
+        try { transaction(true); } catch (error) { if (error !== dryRunRollback) throw error; }
+        advancePurchase(tenantId,req.purchaseStage,validatedTotal);
+        return res.json({state:'finalized',revision:req.purchaseStage.revision+1,total:validatedTotal});
+      }
       if (hasOrder) {
         try { transaction(true); } catch (error) { if (error !== dryRunRollback) throw error; }
         if (getActiveSession()?.localId !== tenantId) {
@@ -2202,7 +2230,9 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       }
       res.status(500).json({ error: error.message });
     }
-  });
+  };
+  app.post("/api/transactions",authenticate,postTransaction);
+  setupPurchaseDrafts(app,authenticate,postTransaction);
 
   app.delete("/api/transactions/:id", authenticate, async (req: any, res) => {
     const tenantId = req.session.tenantId;

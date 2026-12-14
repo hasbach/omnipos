@@ -1,9 +1,3 @@
-// "Today" figures for the Live Monitor PWA (src/pages/LiveMonitorWeb.tsx).
-//
-// The monitor used to pull the last 1000 transactions (with user/stakeholder embeds) and filter them
-// for today on the client, which wasted Supabase egress and undercounted days with >1000 rows. It now
-// asks the cloud only for today's rows (total_amount, user_id, created_at) and reduces them here.
-
 // Normalize a timestamp coming from Supabase/Postgres into a value `new Date()` parses as UTC.
 // PostgREST returns timestamptz as e.g. "2026-07-13T07:00:00+00:00" (offset, no "Z"), while the
 // realtime payload can be the raw "2026-07-13 07:00:00" (space, no timezone at all). Blindly
@@ -26,6 +20,7 @@ export function localMidnight(now: Date = new Date()): Date {
 }
 
 export interface MonitorStatRow {
+  type?: string;
   total_amount: number | null;
   user_id?: string | null;
   created_at?: string | null;
@@ -42,17 +37,37 @@ export function monitorUserKey(userId: string | null | undefined): string {
   return userId ? String(userId) : '';
 }
 
-// Sum today's rows the same way the monitor always has: plain total_amount across every type and
-// currency. Rows before `since` are ignored (the cloud query already filters, this is a safety net).
+// Older callers that omit type supply sales only.
 export function computeMonitorStats(rows: MonitorStatRow[], since: Date): MonitorStats {
   let todayTotal = 0;
   let todayCount = 0;
   const activeUsers = new Set<string>();
   for (const row of rows) {
+    if (row.type && row.type !== "sale") continue;
     if (row.created_at && new Date(normalizeCloudTimestamp(row.created_at)) < since) continue;
     todayTotal += Number(row.total_amount) || 0;
     todayCount += 1;
     activeUsers.add(monitorUserKey(row.user_id));
   }
   return { todayTotal, todayCount, activeUsers };
+}
+
+type Invoice={type:string;total_amount:number;user_id:number|string|null;user_name?:string;cash:number;paid:number};
+export function summarize(rows: Invoice[], flows: {type:string;amount:number}[]) {
+  const staff = new Map<number|string, {name:string; cash:number; credit:number; total:number}>();
+  let sales=0,purchases=0,refunds=0,cash=0,credit=0,count=0;
+  for(const row of rows){
+    const amount=Number(row.total_amount);
+    if(row.type==='purchase') purchases+=amount;
+    if(row.type==='refund') refunds+=amount;
+    if(row.type!=='sale'||amount<=0) continue;
+    const paid=Math.max(0,Math.min(amount,Number(row.paid)));
+    const tender=Math.min(paid,Math.max(0,Number(row.cash)));
+    const person=staff.get(row.user_id) ?? {name:row.user_name||'—',cash:0,credit:0,total:0};
+    person.total+=amount; person.cash+=tender; person.credit+=amount-paid;
+    staff.set(row.user_id,person);
+    sales+=amount; cash+=tender; credit+=amount-paid; count++;
+  }
+  const flow=(kind:string)=>flows.reduce((n,f)=>n+(f.type===kind?Number(f.amount):0),0);
+  return {sales,purchases,refunds,cash,credit,count,staff:[...staff.values()].sort((a,b)=>b.total-a.total),inflow:flow('in'),outflow:flow('out')};
 }

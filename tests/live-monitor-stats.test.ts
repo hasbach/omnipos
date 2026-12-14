@@ -2,13 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeMonitorStats, localMidnight, normalizeCloudTimestamp, monitorUserKey } from '../src/lib/liveMonitorStats';
 
-// The legacy reducer the monitor used over its 1000-row fetch, kept here to prove the new one agrees.
-function legacyStats(rows: any[], today: Date) {
-  const formatted = rows.map((tx) => ({ ...tx, created_at: normalizeCloudTimestamp(tx.created_at) }));
-  const todays = formatted.filter((t) => new Date(t.created_at) >= today);
-  return { total: todays.reduce((acc, t) => acc + t.total_amount, 0), count: todays.length };
-}
-
 test('localMidnight is the start of the device-local day', () => {
   const now = new Date(2026, 11, 10, 15, 42, 7, 123);
   const m = localMidnight(now);
@@ -32,7 +25,7 @@ test('rows before local midnight are excluded, rows at/after are counted', () =>
   assert.equal(s.todayTotal, 15);
 });
 
-test('mixed types and currencies sum the same as the legacy reducer', () => {
+test('only in-day sales count when purchases and refunds share the feed', () => {
   const since = localMidnight(new Date(2026, 11, 10, 12));
   const iso = (ms: number) => new Date(since.getTime() + ms).toISOString();
   const rows = [
@@ -44,11 +37,10 @@ test('mixed types and currencies sum the same as the legacy reducer', () => {
     { type: 'sale', currency: 'USD', total_amount: 1, user_id: 'u3', created_at: iso(5000).replace('T', ' ').replace('Z', '') },
     { type: 'sale', currency: 'USD', total_amount: 1000, user_id: 'u4', created_at: iso(-60_000) },
   ];
-  const legacy = legacyStats(rows, since);
   const s = computeMonitorStats(rows, since);
-  assert.equal(s.todayTotal, legacy.total);
-  assert.equal(s.todayCount, legacy.count);
-  assert.equal(s.todayCount, 5);
+  assert.equal(s.todayTotal, 20.75);
+  assert.equal(s.todayCount, 3);
+  assert.deepEqual([...s.activeUsers], ['u1','u3']);
 });
 
 test('active staff counts distinct user ids; rows without a user count once', () => {
@@ -76,4 +68,9 @@ test('null amounts do not poison the total', () => {
   ], since);
   assert.equal(s.todayTotal, 4);
   assert.equal(s.todayCount, 2);
+});
+
+test('monitor excludes purchases and refunds from gross sales',()=>{
+ const m=computeMonitorStats([{type:'sale',total_amount:9},{type:'purchase',total_amount:55},{type:'refund',total_amount:1}],new Date());
+ assert.deepEqual([m.todayTotal,m.todayCount],[9,1]);
 });
