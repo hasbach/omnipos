@@ -18,3 +18,13 @@ coverage/
 
 .vercel
 .test-lock/
+
+# Local certificates, signing environment and workstation state
+*.pfx
+*.p12
+*.pem
+*.key
+electron-builder.env
+/.remember/
+/.superpowers/
+/Microsoft/Windows/
