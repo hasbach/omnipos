@@ -114,6 +114,9 @@ export async function fulfill(tenant:number,user:number|null,cmd:Action,p:any,no
       const claim = db.prepare(`update b2b_stock_jobs set event_id=?,body='{}'
         where tenant_id=? and request_id=? and event_id is null`).run(result.event,tenant,request_id);
       if (!claim.changes) return;
+      // A completed shipment is no longer editable, even on recovery by another operator.
+      if (cmd==='receive') db.prepare('DELETE FROM b2b_drafts WHERE tenant_id=? AND relationship_id=? AND order_id=? AND shipment_id=?')
+        .run(tenant,p.id,p.order,JSON.parse(body).shipment ?? null);
       for (const move of JSON.parse(moves) as Move[]) {
         const sku = product(tenant,move.product,move.base);
         adjustProductStockCore({tenantId:tenant,userId:user_id,productId:sku.id,delta:move.delta,

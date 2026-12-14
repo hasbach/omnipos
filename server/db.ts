@@ -518,6 +518,11 @@ db.exec(`
     after_json TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE TABLE IF NOT EXISTS b2b_drafts (
+    tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL, relationship_id TEXT NOT NULL,
+    order_id TEXT NOT NULL, shipment_id TEXT NOT NULL, version TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,user_id,relationship_id,order_id,shipment_id), UNIQUE(tenant_id,version)
+  );
   -- Local recovery journal. Only product stock syncs, never pending inventory actions.
   CREATE TABLE IF NOT EXISTS b2b_stock_jobs (
     tenant_id INTEGER NOT NULL, user_id INTEGER, order_id TEXT NOT NULL, relationship_id TEXT NOT NULL,
@@ -1055,7 +1060,7 @@ try { db.exec("ALTER TABLE or_owner_draws ADD COLUMN core_cash_global_id TEXT;")
 // Local-only tables are never synced, so they get no sync columns or triggers (adding created_at
 // to them failed with "non-constant default" at every start). sync_tombstones' global_id is the
 // TOMBSTONED row's id, not its own.
-const localOnlyTables = new Set(['purchase_drafts', 'sync_tombstones', '_migrations', 'cloud_session', 'sync_cursor', 'sync_health', 'or_sku_metrics', 'or_pipeline_runs']);
+const localOnlyTables = new Set(['b2b_drafts', 'purchase_drafts', 'sync_tombstones', '_migrations', 'cloud_session', 'sync_cursor', 'sync_health', 'or_sku_metrics', 'or_pipeline_runs']);
 const allTables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
 for (const table of allTables) {
   if (localOnlyTables.has(table.name)) continue;

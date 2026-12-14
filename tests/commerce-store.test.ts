@@ -328,9 +328,20 @@ test("007: dispatch and receipt post only trusted base units once, with recovery
     assert.equal(stock(a.tenantId),26);
     assert.equal((await post('ship',dispatch)).body.replayed,true);
     assert.equal(stock(a.tenantId),26);
-    const receipt = {...action(1),shipment:crypto.randomUUID()};
-    assert.equal((await post('receive',receipt)).status,200);
-    assert.equal((await post('receive',receipt)).body.replayed,true);
+    const shipment = crypto.randomUUID(), version = 'd'.repeat(32);
+    const draft = (fields:object) => app.api('POST','/api/commerce/draft',{...a.as,body:{id,order,shipment,...fields}});
+    const data = {note:'Check damage',lines:{[offer]:{qty:'1',product:sku,reason:'damaged'}}};
+    assert.equal((await draft({cmd:'save',previous:null,version,data})).status,200);
+    assert.deepEqual((await draft({cmd:'load'})).body.data,data);
+    assert.equal(stock(a.tenantId),26);
+    const receipt = {...action(1),shipment,request:version,draft:true};
+    lost=true;
+    assert.equal((await post('receive',receipt)).body.code,'B2B_pending');
+    assert.deepEqual((await draft({cmd:'load'})).body.data,data);
+    assert.equal(stock(a.tenantId),26);
+    assert.equal((await post('receive',{request:version})).status,200);
+    assert.equal((await draft({cmd:'load'})).body.data,null);
+    assert.equal((await post('receive',{request:version})).body.replayed,true);
     assert.equal(stock(a.tenantId),38);
     assert.deepEqual((await post('list',{})).body.pendingOrders,[]);
     assert.equal(stock(b.tenantId),50);
@@ -673,4 +684,61 @@ test("003 ordering settings: another tenant can't change them", async () => {
   assert.equal(r.status, 404);
   const mine = (await app.api("GET", "/api/commerce/stores", a.as)).body.find((x: any) => x.id === store.id);
   assert.equal(mine.settings.ordering_mode, "off");
+});
+
+test('B2B drafts stay private and isolated, reject stale writes and clear only on success',async()=>{
+  const a=setup(), b=setup(), off=setup(false);
+  const admin=Number(app.db.prepare("insert into users(tenant_id,name,role) values (?,'Two','admin')").run(a.tenantId).lastInsertRowid);
+  const cashier=Number(app.db.prepare("insert into users(tenant_id,name,role) values (?,'Till','cashier')").run(a.tenantId).lastInsertRowid);
+  const id='link',order='order',shipment='shipment',version='a'.repeat(32),next='b'.repeat(32);
+  const draft=(fields:object,as=a.as)=>app.api('POST','/api/commerce/draft',{...as,body:{id,cmd:'load',...fields}});
+  const data={note:'Check price',lines:{tea:{item:{offer:'tea',listing:'l',price:4,unit:'box',factor:4,base:'pcs',title:'Tea'},quantity:2}}};
+  const save={cmd:'save',previous:null,version,data};
+  assert.equal((await draft(save,off.as)).status,409);
+  assert.equal((await draft(save,{...a.as,userId:cashier})).status,403);
+  assert.equal((await draft(save)).status,200);
+  assert.equal((await draft(save)).status,200);
+  assert.deepEqual((await draft({})).body,{version,data});
+  assert.equal((await draft({},b.as)).body.data,null);
+  assert.equal((await draft({},{...a.as,userId:admin})).body.data,null);
+  assert.equal((await draft({id:'other'})).body.data,null);
+  assert.equal((await draft({...save,version:next})).body.code,'B2B_draft_conflict');
+  const count={lines:{tea:{qty:'',product:'',reason:''}},note:'Half counted'};
+  assert.equal((await draft({...save,version:next,order,shipment,data:count})).status,200);
+  assert.equal((await draft({order,shipment:'another'})).body.data,null);
+  assert.deepEqual((await draft({order,shipment})).body.data,count);
+  assert.equal((await draft({cmd:'save',order,shipment,previous:next,data:null})).status,200);
+  assert.equal((await draft({order,shipment})).body.data,null);
+  assert.equal((await draft({...save,version:next,previous:version,data:{...data,note:'x'.repeat(501)}})).status,400);
+  const session=await import('../server/session.js');
+  let accepted=false, calls=0;
+  session.__setClientFactory(()=>({
+    auth:{setSession:async()=>({data:{}})},
+    rpc:async(fn:string,{payload}:any)=>{
+      calls++;
+      assert.equal(fn,'b2b_trade');
+      assert.equal(payload.request,version);
+      assert.equal(payload.draft,undefined);
+      return {data:accepted?{order,revision:1}:{error:'requote'}};
+    }
+  }) as any);
+  const submit=(request:string)=>app.api('POST','/api/commerce/trade',{...a.as,body:{cmd:'submit',
+    payload:{id,draft:true,revision:1,request,lines:{tea:{qty:2,price:4}},note:data.note}}});
+  try {
+    await session.setActiveSession(a.tenantId,'test-global','shop@example.com',{access_token:'x',refresh_token:'y'});
+    assert.equal((await submit(next)).body.code,'B2B_draft_conflict');
+    assert.equal(calls,0);
+    assert.equal((await submit(version)).body.code,'B2B_requote');
+    assert.deepEqual((await draft({})).body.data,data);
+    accepted=true;
+    assert.equal((await submit(version)).status,200);
+    assert.equal((await draft({})).body.data,null);
+    assert.equal((await submit(version)).status,409);
+    assert.equal(calls,2);
+    for(const table of ['transactions','stock_adjustments','b2b_stock_jobs'])
+      assert.equal((app.db.prepare('select count(*) n from '+table+' where tenant_id=?').get(a.tenantId) as any).n,0);
+  } finally {
+    session.__resetSessionStateForTests();
+    session.__setClientFactory();
+  }
 });

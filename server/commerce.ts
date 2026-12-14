@@ -9,6 +9,7 @@
 //    (supabase/migrations/2026-10-18_commerce_store_foundation.sql), never through raw tables.
 import { db, logAction } from './db.js';
 import { businessAccount } from './b2bAccounting.js';
+import { tradeDraft, checkDraft } from './tradeDrafts.js';
 import { fulfill, pendingStock } from './b2bStock.js';
 import { callRpc } from './cloudCall.js';
 import { ValidationError, validationErrorBody } from './errors.js';
@@ -899,6 +900,11 @@ export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (
     return businessAccount(tenantId,userId,cmd,payload);
   }));
 
+  app.post('/api/commerce/draft', authenticate, handle((tenant,user,req)=>{
+    if (!isCommerceEnabled(tenant)) throw fail('Commerce disabled','B2B_disabled',undefined,409);
+    return tradeDraft(tenant,user,req.body);
+  }));
+
   app.post('/api/commerce/trade', authenticate, handle(async (tenantId, userId, req) => {
     const { cmd, payload } = req.body ?? {};
     const readOnly = ['list','detail','repeat'].includes(cmd);
@@ -908,6 +914,7 @@ export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (
         || (!['list','detail'].includes(cmd) && (!Number.isSafeInteger(payload.revision) || payload.revision < 1))) {
       throw fail('Invalid order request', 'B2B_invalid');
     }
+    if (payload.draft && (cmd==='submit' || cmd==='receive')) checkDraft(tenantId,userId,cmd,payload);
     if (cmd==='ship' || cmd==='receive') return fulfill(tenantId,userId,cmd,payload,ids=>stockChanged(tenantId,ids));
     const { id, revision, request, order, page, lines, reason, note } = payload;
     const result = await callRpc<{ error?: string; order?: string; revision?: number; replayed?: boolean }>(
@@ -917,6 +924,10 @@ export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (
     if (value.error) {
       if (value.error === 'unavailable') logAction(tenantId, userId, 'b2b_order_denied', JSON.stringify({ id, order, cmd }));
       throw fail('Order action declined', 'B2B_' + value.error, undefined, 409);
+    }
+    if (cmd==='submit' && value.order && payload.draft) {
+      db.prepare("DELETE FROM b2b_drafts WHERE tenant_id=? AND user_id=? AND version=? AND relationship_id=? AND order_id=''")
+        .run(tenantId,userId ?? 0,request,id);
     }
     if (cmd==='list') {
       const pending = db.prepare(`select order_id from b2b_stock_jobs

@@ -14,4 +14,11 @@ To abandon an unposted draft, use **Discard draft** and confirm. A finalized doc
 
 Use **Business connections** for orders placed through a private catalog. A submitted order is durable and visible to the trading partner. Confirmation does not reserve or move stock. Each seller dispatch reduces seller stock. The buyer counts each shipment separately. Only accepted quantities enter buyer stock. A positive accepted value creates a shared invoice. A full rejection creates none.
 
-Choose **Post to local ledger** in the business account on the corresponding register to record the local invoice without moving stock again. Never duplicate that shipment as a manual purchase. The unsubmitted catalog selection and unfinished shipment count are temporary. Return to a submitted order to start the count again.
+Choose **Post to local ledger** in the business account on the corresponding register to record the local invoice without moving stock again. Never duplicate that shipment as a manual purchase.
+
+### Save and resume B2B work
+
+- In **Business connections**, open a supplier catalog and enter quantities. The cart and order note save as you edit. Choose **Save & close** before leaving, then **Resume cart** on that connection. Review current offers and use **Use current price** for changed prices. Submit sends the order to the supplier. If submission fails, check the order list before changing the cart. An unchanged retry uses the same request ID.
+- On the order, open an uncounted shipment. Check the prefilled quantities, match accepted items to inventory, enter reasons for shortages and add a note. You can save incomplete counts, including blank quantities. **Save & close** leaves stock and invoices untouched. Open the same order and choose **Resume count** to finish. A deleted or incompatible product needs a new match. **Receive** requires complete entries and confirmation.
+- Drafts are private to the business and signed-in operator on this register. There is one cart per supplier connection and one count per shipment. They are stored in the local POS database and do not travel through GitHub or cloud sync. Wait for the saved message before shutting down. If another window changes a draft, reopen the screen. Discard removes the draft after confirmation.
+- A successful submission clears its cart. A successful receipt clears counts for that shipment. If a receipt is pending, use the existing retry action to finish the original operation.

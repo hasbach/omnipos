@@ -1,3 +1,4 @@
+import { useTradeDraft } from '../../lib/useTradeDraft';
 import { TradeOrders } from './TradeOrders';
 import React, { useState } from 'react';
 import { Button, Field, Input, useConfirm } from '../../components/ui';
@@ -30,9 +31,21 @@ export function PrivateCatalog({ row, store, onRevision }: Props) {
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
-  const [lines, setLines] = useState<Worksheet>({});
+  const editable = !row.selling && can('orders.view') && can('orders.manage') && can('purchases.edit');
+  const draft = useTradeDraft<Worksheet[string]>(editable,row.id);
+  const lines = draft.data?.lines ?? {};
+  const note = draft.data?.note ?? '';
+  const hasCart = Object.keys(lines).length>0;
+  const trade = (key:string)=>t('trade_'+key);
+  async function close() {
+    if (!draft.ready || await draft.flush()) clear();
+  }
+  async function discard() {
+    if (await confirm({title:trade('discard_cart'),description:row.name,confirmLabel:trade('discard_cart'),variant:'danger'}))
+      await draft.update(null);
+  }
   const summary = summarizeCatalog(lines, row.minimum);
-  const clear = () => { setData(undefined); setLines({}); setError(''); setQuery(''); };
+  const clear = () => { setData(undefined); setError(''); setQuery(''); };
 
   async function run(cmd: Action, nextPage = page, term = search, item?: CatalogOffer, price?: string) {
     if (busy) return;
@@ -62,25 +75,29 @@ export function PrivateCatalog({ row, store, onRevision }: Props) {
   }
 
   function quantity(item: CatalogOffer, value: number) {
-    setLines(prev => {
-      const next = { ...prev };
-      if (Number.isInteger(value) && value > 0 && value <= 999999) next[item.offer] = { item, quantity: value };
-      else delete next[item.offer];
-      return next;
-    });
+    const next = { ...lines };
+    if (Number.isInteger(value) && value > 0 && value <= 999999) next[item.offer] = { item, quantity: value };
+    else delete next[item.offer];
+    void draft.update(Object.keys(next).length ? {lines:next,note} : null);
   }
 
   return <fieldset disabled={busy || locked} className="grid min-w-0 gap-3 rounded-lg border border-border bg-surface-2 p-3">
     <div className="flex flex-wrap items-center gap-2">
       <strong className="me-auto">{label('catalog')}{data && <> · <bdi>{data.store}</bdi></>}</strong>
-      {!data && <Button size="sm" loading={busy} onClick={() => run('view',0,'')}>{label(row.selling ? 'preview' : 'browse')}</Button>}
-      {data && <Button size="sm" onClick={clear}>{label('hide')}</Button>}
+      {!data && <Button size="sm" loading={busy} onClick={() => run('view',0,'')}>{hasCart ? trade('resume_cart') : label(row.selling ? 'preview' : 'browse')}</Button>}
+      {data && <Button size="sm" onClick={close}>{hasCart && editable ? trade('save_close') : label('hide')}</Button>}
       {publish && data && !data.shared && <Button size="sm" variant="primary" onClick={() => run('share')}>{label('share_catalog')}</Button>}
       {publish && (data?.shared || error === 'unavailable') && <Button size="sm" onClick={() => run('stop')}>{label('stop')}</Button>}
     </div>
+    {editable && draft.status!=='ready' && <div className="flex flex-wrap items-center gap-2 text-xs">
+      <span role="status">{trade('draft_'+draft.status)}</span>
+      {(draft.status==='error' || draft.status==='conflict') && <Button type="button" size="sm"
+        onClick={draft.retry}>{trade(draft.ready?'retry':'refresh')}</Button>}
+      {hasCart && draft.ready && <Button size="sm" variant="ghost" onClick={discard}>{trade('discard_cart')}</Button>}
+    </div>}
     {error && <p role="alert" className="text-danger">{label(error)}</p>}
     {data && <>
-      <p className="text-xs text-text-2">{row.selling ? label(data.shared ? 'shared' : 'private') : label('estimate')}</p>
+      <p className="text-xs text-text-2">{row.selling ? label(data.shared ? 'shared' : 'private') : editable ? label('estimate') : ''}</p>
       <form className="flex gap-2" onSubmit={e => { e.preventDefault(); run('view',0,query.trim()); }}>
         <Input aria-label={label('search')} placeholder={label('search')} maxLength={100} value={query} onChange={e => setQuery(e.target.value)} />
         <Button type="submit">{label('find')}</Button>
@@ -105,7 +122,7 @@ export function PrivateCatalog({ row, store, onRevision }: Props) {
           {item.custom && <Button type="button" size="sm" onClick={() => run('reset',page,search,item)}>{label('reset')}</Button>}
         </form>}
         {!row.selling && <Field label={label('qty')} className="w-24">
-          <Input type="number" min={0} max={999999} step={1} disabled={item.stock==='out_of_stock'}
+          <Input type="number" min={0} max={999999} step={1} disabled={!draft.ready || item.stock==='out_of_stock'}
             value={lines[item.offer]?.quantity ?? ''} onChange={e => quantity(item,e.target.valueAsNumber)} />
         </Field>}
       </div>)}
@@ -119,14 +136,20 @@ export function PrivateCatalog({ row, store, onRevision }: Props) {
           <span className="me-auto">{q} × <bdi>{item.title}</bdi> · <bdi>{item.unit}</bdi>
             {summary.short.has(item.listing) && <span className="ms-2 text-danger">{label('min_qty')} {item.minimum} {item.base}</span>}</span>
           <bdi>{usd(q*item.price)}</bdi>
-          <Button size="sm" variant="ghost" onClick={() => quantity(item,0)}>{label('remove')}</Button>
+          {data.items.filter(i=>i.offer===item.offer && i.price!==item.price).map(i=>
+            <Button key={i.offer} size="sm" disabled={!draft.ready || i.stock==='out_of_stock'}
+              onClick={()=>quantity(i,q)}>{trade('update_price')} · {usd(i.price)}</Button>)}
+          <Button size="sm" disabled={!draft.ready} variant="ghost" onClick={() => quantity(item,0)}>{label('remove')}</Button>
         </div>)}
         <strong>{label('total')} <bdi>{usd(summary.total)}</bdi></strong>
         {summary.remaining > 0 && <span>{label('remaining')} <bdi>{usd(summary.remaining)}</bdi></span>}
       </div>}
     </>}
-    <TradeOrders row={row} cart={lines} lockCart={setLocked} replaceCart={async fresh => {
-      if (!Object.keys(fresh).length || await run('view',0,'')) setLines(fresh);
+    <TradeOrders row={row} cart={data && draft.ready ? lines : {}} cartNote={note}
+      cartVersion={draft.version} cartReady={draft.status==='saved'}
+      onNote={value=>void draft.update({lines,note:value})} lockCart={setLocked} replaceCart={async fresh => {
+      if (!Object.keys(fresh).length) draft.completed();
+      else if (draft.ready && await run('view',0,'')) await draft.update({lines:fresh,note:''});
     }}/>
   </fieldset>;
 }

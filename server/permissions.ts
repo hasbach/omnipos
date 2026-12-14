@@ -382,6 +382,10 @@ export const ROUTE_RULES: RouteRule[] = [
       ...(req.body?.cmd==='list' ? [] : ['cash_flow.add','parties.edit']),
       ...(req.body?.cmd==='post' ? ['invoices.edit','purchases.edit'] : [])]
   }) },
+  { method: 'POST', pattern: '/api/commerce/draft', need: (req) => ({
+    allOf: ['store.manage','parties.view','parties.edit','orders.view','orders.manage','purchases.edit',
+      ...(req.body?.shipment ? ['stock.adjust','products.view'] : [])]
+  }) },
   { method: 'POST', pattern: '/api/commerce/trade', need: (req) => ({
     allOf: ['store.manage', 'parties.view', 'parties.edit', 'orders.view',
       ...(['list','detail'].includes(req.body?.cmd) ? [] : ['orders.manage']),

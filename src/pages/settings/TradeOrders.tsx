@@ -18,13 +18,17 @@ type Page = { pendingOrders?:string[]; orders:Header[]; more:boolean };
 type Props = {
   row:{ id:string; revision:number; selling:boolean; name:string; minimum:number; state:string };
   cart?:Worksheet;
+  cartNote?:string;
+  onNote?:(value:string)=>void;
+  cartVersion?:string|null;
+  cartReady?:boolean;
   lockCart?:(locked:boolean)=>void;
   replaceCart?:(lines:Worksheet)=>Promise<void>;
 };
 const reasons = ['short_stock','partial','reduced','damaged','cancelled','substituted','backordered','other'];
 const outstanding = (x:Line) => x.confirmed - x.shipped - x.cancelled;
 
-export function TradeOrders({row,cart = {},replaceCart,lockCart}:Props) {
+export function TradeOrders({row,cart = {},replaceCart,lockCart,cartNote,onNote,cartVersion,cartReady}:Props) {
   const { t,lang } = useI18n();
   const { can } = usePermissions();
   const ask = useConfirm();
@@ -95,10 +99,11 @@ export function TradeOrders({row,cart = {},replaceCart,lockCart}:Props) {
       }
       const payload = {revision:submit ? row.revision : order?.revision,order:submit ? undefined : target,lines,reason,note,shipment};
       const key = JSON.stringify([cmd,payload]);
-      const request = recovery ?? retry.current.get(key) ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      const draft = submit ? cartVersion : cmd==='receive' ? form?.get('draft') : null;
+      const request = recovery ?? draft ?? retry.current.get(key) ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
         n => n.toString(16).padStart(2,'0')).join('');
-      retry.current.set(key,request);
-      const saved = await rpc<{order:string}>(cmd,{...payload,request});
+      retry.current.set(key,String(request));
+      const saved = await rpc<{order:string}>(cmd,{...payload,request,draft:!!draft});
       retry.current.delete(key);
       if (submit) await replaceCart?.({});
       setOrder(undefined);
@@ -108,6 +113,7 @@ export function TradeOrders({row,cart = {},replaceCart,lockCart}:Props) {
       catch { setError(l('saved')); }
     } catch (e:any) {
       const code = e.code?.startsWith('B2B_') ? e.code.slice(4) : 'offline';
+      if (code==='draft_conflict') { setError(l('draft_conflict')); return; }
       if (code==='pending' && target) {
         try { setOrder(await rpc<Detail>('detail',{order:target})); }
         catch { /* Keep the last confirmed snapshot available offline. */ }
@@ -119,10 +125,12 @@ export function TradeOrders({row,cart = {},replaceCart,lockCart}:Props) {
   const heading = (x:Header) => <span><bdi>#{x.id.slice(0,8)}</bdi> · {date(x.created_at)} · {l(x.state)} · {l('ordered')} {money(x.total_usd)}</span>;
   return <fieldset disabled={busy} className="grid min-w-0 gap-3 rounded-lg border border-border p-3">
     {purchase && !!Object.keys(cart).length && <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{
-      e.preventDefault(); run('submit',undefined,0,new FormData(e.currentTarget));
+      e.preventDefault();
+      if (cartReady && cartVersion && !summary.short.size && !summary.remaining && Object.keys(cart).length<=100)
+        run('submit',undefined,0,new FormData(e.currentTarget));
     }}>
-      <Field label={l('note')} className="grow"><Input name="note" maxLength={500}/></Field>
-      <Button type="submit" variant="primary" disabled={!!summary.short.size || !!summary.remaining || Object.keys(cart).length>100}>
+      <Field label={l('note')} className="grow"><Input name="note" value={cartNote} onChange={e=>onNote?.(e.target.value)} maxLength={500}/></Field>
+      <Button type="submit" variant="primary" disabled={!cartReady || !cartVersion || !!summary.short.size || !!summary.remaining || Object.keys(cart).length>100}>
         {l('submit')} · {money(summary.total)}</Button>
       {Object.keys(cart).length>100 && <p>{l('limit')}</p>}
     </form>}
@@ -188,7 +196,7 @@ export function TradeOrders({row,cart = {},replaceCart,lockCart}:Props) {
         </div>)}
       </details>
     </form>}
-    {order && <Receipts key={order.id+order.revision} order={order} receive={receive && !order.pending}
+    {order && <Receipts relationship={row.id} key={order.id+order.revision} order={order} receive={receive && !order.pending}
       submit={form=>run('receive',order.id,page,form)}/>}
   </fieldset>;
 }
