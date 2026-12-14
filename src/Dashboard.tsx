@@ -26,6 +26,8 @@ import ProductManagement from './pages/ProductManagement';
 import StockManagement from './pages/StockManagement';
 import StakeholderManagement from './pages/StakeholderManagement';
 import UserManagement from './pages/UserManagement';
+import { TradingProvider } from './hooks/useTrading';
+import Trading, { TradingBadges } from './pages/Trading';
 import OnlineOrders from './pages/OnlineOrders';
 import { useOrderNotifications } from './hooks/useOrderNotifications';
 import InvoiceManagement from './pages/InvoiceManagement';
@@ -46,6 +48,9 @@ const guard = (page: string, element: React.ReactElement) => (
   <RequirePermission any={pagePermissions('/dashboard/' + page)}>{element}</RequirePermission>
 );
 
+// /api/auth/me returns the local tenant key as tenantId.
+type DashboardTenant = Omit<Tenant,'id'> & {tenantId:number};
+
 function DashboardShell({
   tenant,
   language,
@@ -59,7 +64,7 @@ function DashboardShell({
   handleInstallUpdate,
   handleScheduleUpdate,
 }: {
-  tenant: Tenant | null;
+  tenant: DashboardTenant | null;
   language: Language;
   onLanguageChange: (lang: Language) => void;
   showUpdateModal: boolean;
@@ -100,6 +105,7 @@ function DashboardShell({
 
   return (
     <div className="flex h-full bg-bg text-text font-sans transition-colors duration-300">
+      <TradingProvider tenant={tenant?.tenantId}>
       <Sidebar />
 
       <div className="flex flex-1 flex-col min-w-0">
@@ -112,7 +118,7 @@ function DashboardShell({
 
         <main className="flex-1 overflow-y-auto p-6">
           <Routes>
-            <Route path="/" element={<DashboardHome><Overview /></DashboardHome>} />
+            <Route path="/" element={<DashboardHome><TradingBadges home/><Overview /></DashboardHome>} />
             <Route path="/live" element={guard('live', <LiveMonitor />)} />
             <Route path="/daily-sales" element={guard('daily-sales', <DailySales />)} />
             <Route path="/reports" element={guard('reports', <Reports />)} />
@@ -122,6 +128,7 @@ function DashboardShell({
             <Route path="/or" element={guard('or', <OmniPulseOR />)} />
             <Route path="/stakeholders" element={guard('stakeholders', <StakeholderManagement />)} />
             <Route path="/users" element={guard('users', <UserManagement />)} />
+            <Route path="/trading/*" element={guard('trading', <Trading />)} />
             <Route path="/online-orders" element={guard('online-orders', <OnlineOrders />)} />
             <Route path="/invoices" element={guard('invoices', <InvoiceManagement />)} />
             <Route path="/cash-flow" element={guard('cash-flow', <CashFlowRegister />)} />
@@ -133,6 +140,7 @@ function DashboardShell({
           </Routes>
         </main>
       </div>
+      </TradingProvider>
 
       {/* Update Modal */}
       <AnimatePresence>
@@ -233,7 +241,7 @@ function DashboardShell({
 
 export default function Dashboard() {
   const [language, setLanguage] = useState<Language>('en');
-  const [tenant, setTenant] = useState<Tenant | null>(null);
+  const [tenant, setTenant] = useState<DashboardTenant | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [updateVersion, setUpdateVersion] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);

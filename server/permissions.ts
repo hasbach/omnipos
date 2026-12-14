@@ -379,7 +379,7 @@ export const ROUTE_RULES: RouteRule[] = [
   }) },
   { method: 'POST', pattern: '/api/commerce/account', need: (req) => ({
     allOf: ['store.manage','parties.view','orders.view','invoices.view','purchases.view','cash_flow.view',
-      ...(req.body?.cmd==='list' ? [] : ['cash_flow.add','parties.edit']),
+      ...(['list','alerts'].includes(req.body?.cmd) ? [] : ['cash_flow.add','parties.edit']),
       ...(req.body?.cmd==='post' ? ['invoices.edit','purchases.edit'] : [])]
   }) },
   { method: 'POST', pattern: '/api/commerce/draft', need: (req) => ({

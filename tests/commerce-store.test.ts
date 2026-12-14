@@ -699,6 +699,9 @@ test('B2B drafts stay private and isolated, reject stale writes and clear only o
   assert.equal((await draft(save)).status,200);
   assert.equal((await draft(save)).status,200);
   assert.deepEqual((await draft({})).body,{version,data});
+  assert.deepEqual((await draft({cmd:'carts'})).body,[{id,items:1}]);
+  assert.deepEqual((await draft({cmd:'carts'},b.as)).body,[]);
+  assert.deepEqual((await draft({cmd:'carts'},{...a.as,userId:admin})).body,[]);
   assert.equal((await draft({},b.as)).body.data,null);
   assert.equal((await draft({},{...a.as,userId:admin})).body.data,null);
   assert.equal((await draft({id:'other'})).body.data,null);
@@ -737,6 +740,41 @@ test('B2B drafts stay private and isolated, reject stale writes and clear only o
     assert.equal(calls,2);
     for(const table of ['transactions','stock_adjustments','b2b_stock_jobs'])
       assert.equal((app.db.prepare('select count(*) n from '+table+' where tenant_id=?').get(a.tenantId) as any).n,0);
+  } finally {
+    session.__resetSessionStateForTests();
+    session.__setClientFactory();
+  }
+});
+
+test('trading alerts scan invoice pages, suppress settled bills and scope payment decisions to sellers',async()=>{
+  const a=setup(),off=setup(false);
+  const session=await import('../server/session.js');
+  const cashier=Number(app.db.prepare("insert into users(tenant_id,name,role) values (?,'Alerts','cashier')").run(a.tenantId).lastInsertRowid);
+  const alerts=(id:string,as=a.as)=>app.api('POST','/api/commerce/account',{...as,body:{cmd:'alerts',payload:{id}}});
+  const calls:number[]=[];
+  const past=new Date(Date.now()-3600000).toISOString();
+  const future=new Date(Date.now()+86400000).toISOString();
+  session.__setClientFactory(()=>({
+    auth:{setSession:async()=>({data:{}})},
+    rpc:async(fn:string,{cmd,payload}:any)=>{
+      assert.equal(fn,'b2b_account');
+      assert.equal(cmd,'list');
+      calls.push(payload.page);
+      const bill={remaining:50,due:past,payments:[],lines:['private']};
+      return {data:{selling:payload.id==='sell',more:payload.page===0,invoices:payload.page===0?
+        [{...bill,receipt:'paid',remaining:0},{...bill,receipt:'late'},{...bill,receipt:'due',due:future}]:
+        [{...bill,receipt:'pending',due:future,payments:[{status:'pending'}]},{...bill,receipt:'late'}]}};
+    }
+  }) as any);
+  try {
+    await session.setActiveSession(a.tenantId,'test-global','shop@example.com',{access_token:'x',refresh_token:'y'});
+    assert.equal((await alerts('sell',{...a.as,userId:cashier})).status,403);
+    assert.equal((await alerts('sell',off.as)).status,409);
+    const result=await alerts('sell');
+    assert.equal(result.status,200);
+    assert.deepEqual(calls,[0,1]);
+    assert.deepEqual(result.body.map((x:any)=>[x.receipt,x.pending,x.overdue,x.lines]),[['late',false,true,undefined],['pending',true,false,undefined]]);
+    assert.deepEqual((await alerts('buy')).body.map((x:any)=>x.receipt),['late']);
   } finally {
     session.__resetSessionStateForTests();
     session.__setClientFactory();

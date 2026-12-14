@@ -157,6 +157,7 @@ export function OnlineStoreSection() {
     if (!ok) return;
     await run(async () => {
       setStatus(await commerceApi.setEnabled(enabled));
+      window.dispatchEvent(new Event('trading-change'));
       toast.success(enabled ? t('commerce_enabled_toast') : t('commerce_disabled_toast'));
     });
   };

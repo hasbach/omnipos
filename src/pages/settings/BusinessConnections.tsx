@@ -7,22 +7,23 @@ import { Button, Card, CardBody, CardHeader, Field, Input, Select, useConfirm } 
 import { useI18n } from '../../intl/index';
 import { api } from '../../lib/api';
 
-type Connection = {
+export type Connection = {
   id: string; revision: number; name: string; selling: boolean; party: string | null;
   state: 'pending' | 'active' | 'closed' | 'rejected';
   level: string; credit: number; minimum: number; days: number;
 };
-type Directory = {
+export type Directory = {
   code: string | null; connections: Connection[];
   parties: { global_id: string; name: string; type: string }[];
 };
 type Action = 'list' | 'join' | 'request' | 'approve' | 'reject' | 'close' | 'link';
 
-export function BusinessConnections({ store, resale }: { store?: string; resale?: boolean }) {
+export function BusinessConnections({ store, resale, initial }: { store?: string; resale?: boolean; initial?:Directory }) {
   const { t } = useI18n();
   const label = (key: string) => t('b2b_' + key);
   const confirm = useConfirm();
-  const [data, setData] = useState<Directory>();
+  const [data, setData] = useState<Directory>(initial);
+  React.useEffect(()=>{ if(initial) setData(initial); },[initial]);
   const [generation, reload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -42,6 +43,7 @@ export function BusinessConnections({ store, resale }: { store?: string; resale?
     try {
       const payload = row ? { id: row.id, revision: row.revision, ...values } : values;
       setData(await api.post<Directory>('/api/commerce/connections', { cmd, payload }));
+      window.dispatchEvent(new Event('trading-change'));
       reload(n => n + 1);
       if (cmd === 'request') setCode('');
     } catch (e: any) {

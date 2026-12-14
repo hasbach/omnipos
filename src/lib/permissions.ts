@@ -66,6 +66,7 @@ export const PAGE_PERMISSIONS: Record<string, string[] | null> = {
   'settlement': ['settlement.cash_out', 'settlement.close', 'settlement.view', 'settlement.correct'],
   'logs': ['logs.view'],
   'online-orders': ['orders.view'],
+  'trading': ['orders.view'],
   'or': ['or.view', 'or.cycle_count'],
   // Open to everyone: appearance / language are personal; Settings.tsx hides the other sections by permission.
   'settings': null,

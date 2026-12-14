@@ -29,6 +29,10 @@ function validate(data:any,receipt:boolean) {
 // Empty order and shipment identify the buyer's cart. User 0 is the owner session.
 export function tradeDraft(tenant:number,user:number|null,input:any) {
   const {cmd,id,order='',shipment='',previous,version,data} = input ?? {};
+  if (cmd==='carts') return db.prepare(`SELECT relationship_id AS id, count(*) AS items
+    FROM b2b_drafts d, json_each(d.data,'$.lines') j
+    WHERE d.tenant_id=? AND d.user_id=? AND d.order_id='' AND d.shipment_id=''
+    GROUP BY relationship_id`).all(tenant,user ?? 0);
   if (!identifier(id) || (order!=='' || shipment!=='') && (!identifier(order) || !identifier(shipment))) throw invalid();
   const scope = [tenant,user ?? 0,id,order,shipment];
   return db.transaction(()=>{

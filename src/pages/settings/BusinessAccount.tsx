@@ -12,10 +12,10 @@ type Bill = {
   payments:Payment[];
 };
 type Statement = { selling:boolean; total:number; overdue:number; aging:number[]; invoices:Bill[]; more:boolean };
-type Props = { row:{ id:string; name:string; party:string|null }; parties:{ global_id:string; name:string }[] };
+type Props = { initialPage?:number; receipt?:string; row:{ id:string; name:string; party:string|null }; parties:{ global_id:string; name:string }[] };
 type Change = 'post'|'report'|'accept'|'decline';
 
-export function BusinessAccount({row,parties}:Props) {
+export function BusinessAccount({row,parties,initialPage,receipt}:Props) {
   const {t,lang} = useI18n();
   const {can} = usePermissions();
   const confirm = useConfirm();
@@ -24,7 +24,9 @@ export function BusinessAccount({row,parties}:Props) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const [message,setMessage] = useState('');
-  if (!can('orders.view') || !can('invoices.view') || !can('purchases.view') || !can('cash_flow.view')) return null;
+  const view=can('orders.view') && can('invoices.view') && can('purchases.view') && can('cash_flow.view');
+  React.useEffect(()=>{ if(view && initialPage!==undefined) void run(initialPage); },[initialPage,view,receipt]);
+  if (!view) return null;
   const write = can('cash_flow.add') && can('parties.edit');
   const post = write && can('invoices.edit') && can('purchases.edit');
   const l = (key:string)=>t('account_'+key);
@@ -52,6 +54,7 @@ export function BusinessAccount({row,parties}:Props) {
         await rpc(action,{receipt:bill.receipt,revision:bill.revision,
           ...(action==='post' ? {event:data.selling?bill.shipment:bill.receipt,party:party?.global_id}
             : action==='report' ? {amount,method,note:form?.get('note')} : {payment:payment?.id})});
+        window.dispatchEvent(new Event('trading-change'));
         saved = true;
         setMessage(l(action==='post'?'posted':'saved'));
       }
@@ -91,7 +94,11 @@ export function BusinessAccount({row,parties}:Props) {
       {data.invoices.map(bill=>{
         const pending = bill.payments.find(p=>p.status==='pending');
         const party = partyFor(bill);
-        return <details key={bill.receipt} className="min-w-0 border-t border-border pt-2">
+        return <details key={bill.receipt} open={receipt===bill.receipt || undefined} ref={node=>{
+          if(node && receipt===bill.receipt && node.dataset.focused!=='1'){
+            node.dataset.focused='1'; node.scrollIntoView?.({block:'nearest'});
+          }
+        }} className="min-w-0 border-t border-border pt-2">
           <summary className="cursor-pointer">
             <strong>#{bill.receipt.slice(0,8)}</strong> · {date(bill.issued)} · {money(bill.amount)} · {l('remaining')} {money(bill.remaining)}
             {bill.daysLate>0 && bill.remaining>0 && <span className="ms-2 text-danger">{bill.daysLate} {l('days_late')}</span>}

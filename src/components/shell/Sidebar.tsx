@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
+  Handshake,
   FileText,
   BarChart3,
   Activity,
@@ -21,6 +22,7 @@ import {
 import { useI18n } from '../../intl/index';
 import { usePermissions } from '../../lib/usePermissions';
 import { Badge } from '../ui';
+import { useTrading } from '../../hooks/useTrading';
 import { useOrderBadge } from '../../hooks/useOrderNotifications';
 import { pagePermissions } from '../../lib/permissions';
 // Same artwork as the window / taskbar icon (assets/posicon.ico).
@@ -43,6 +45,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     key: 'shell_group_sales',
     items: [
+      { key: 'trading_title', icon: Handshake, path: '/dashboard/trading' },
       { key: 'orders_title', icon: ShoppingCart, path: '/dashboard/online-orders' },
       { key: 'shell_nav_invoices', icon: FileText, path: '/dashboard/invoices' },
       { key: 'shell_nav_daily_sales', icon: BarChart3, path: '/dashboard/daily-sales' },
@@ -105,9 +108,11 @@ export function Sidebar() {
   const { t } = useI18n();
   const location = useLocation();
   const { canAny } = usePermissions();
+  const {allowed,counts}=useTrading();
+  const tradingCount=counts.incoming+counts.shipments+counts.overdue+counts.payments+counts.confirmed+counts.backorders;
   // Hide what the signed-in role can't open, and any group left empty by that.
   const visibleGroups = NAV_GROUPS
-    .map((group) => ({ ...group, items: group.items.filter((item) => canAny(pagePermissions(item.path))) }))
+    .map((group) => ({ ...group, items: group.items.filter((item) => (item.key!=='trading_title'||allowed) && canAny(pagePermissions(item.path))) }))
     .filter((group) => group.items.length > 0);
   const orderCount = useOrderBadge();
   const [collapsed, setCollapsed] = useState<boolean>(() => readCollapsed());
@@ -148,7 +153,7 @@ export function Sidebar() {
                     key={item.path}
                     to={item.path}
                     replace
-                    title={collapsed ? t(item.key) : undefined}
+                    title={collapsed ? t(item.key)+(item.key==='trading_title' && tradingCount?' · '+tradingCount:'') : undefined}
                     className={[
                       'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors duration-150',
                       collapsed ? 'justify-center' : '',
@@ -157,6 +162,7 @@ export function Sidebar() {
                   >
                     <item.icon size={18} aria-hidden="true" />
                     {!collapsed && <span className="truncate">{t(item.key)}</span>}
+                    {item.key==='trading_title' && tradingCount>0 && (collapsed?<span className="h-2 w-2 shrink-0 rounded-full bg-danger"/>:<Badge variant="warning">{tradingCount}</Badge>)}
                     {item.key === 'orders_title' && orderCount > 0 && (
                       <Badge variant="warning">{orderCount}</Badge>
                     )}

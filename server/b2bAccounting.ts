@@ -88,6 +88,24 @@ function record(tenant:number,user:number|null,selling:boolean,bill:Bill,job:Job
 }
 
 export async function businessAccount(tenant:number,user:number|null,cmd:string,p:any) {
+  // Summarize every page without posting invoices or loading local ledger rows.
+  if (cmd==='alerts' && typeof p?.id==='string') {
+    const result = new Map<string,{receipt:string;page:number;due:string;remaining:number;pending:boolean;overdue:boolean}>();
+    const now=Date.now();
+    for (let page=0; ; page++) {
+      const reply=await callRpc<Statement & {more:boolean}>(tenant,'b2b_account',{cmd:'list',payload:{id:p.id,page}});
+      if (!reply.ok || !reply.value) fail('offline');
+      const value=reply.value;
+      if (value.error) fail(value.error);
+      for (const bill of value.invoices) {
+        const pending=value.selling && bill.payments.some(payment=>payment.status==='pending');
+        const overdue=bill.remaining>0 && Date.parse(bill.due)<now;
+        if (pending || overdue) result.set(bill.receipt,{receipt:bill.receipt,page,due:bill.due,remaining:bill.remaining,pending,overdue});
+      }
+      if (!value.more) return [...result.values()];
+      if (!value.invoices.length) fail('offline');
+    }
+  }
   if (!['list','post','report','accept','decline'].includes(cmd) || typeof p?.id!=='string') fail('invalid');
   const {id,page,receipt,revision,amount,method,note,payment} = p;
   const job = cmd==='post' && typeof p.event==='string' ? stockJob(tenant,id,p.event) : undefined;

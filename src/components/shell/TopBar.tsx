@@ -9,6 +9,7 @@ import { Select } from '../ui/Select';
 
 const TITLE_ROUTES: { prefix: string; key: string; exact?: boolean }[] = [
   { prefix: '/dashboard', key: 'shell_nav_overview', exact: true },
+  { prefix: '/dashboard/trading', key: 'trading_title' },
   { prefix: '/dashboard/online-orders', key: 'orders_title' },
   { prefix: '/dashboard/invoices', key: 'shell_nav_invoices' },
   { prefix: '/dashboard/daily-sales', key: 'shell_nav_daily_sales' },

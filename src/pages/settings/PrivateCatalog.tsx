@@ -12,10 +12,12 @@ type Action = 'view' | 'share' | 'stop' | 'price' | 'reset';
 type Props = {
   row: { state:string; id: string; revision: number; selling: boolean; name: string; minimum: number };
   store?: string;
+  openCatalog?:boolean;
+  initialOrder?:string;
   onRevision: (revision: number) => void;
 };
 
-export function PrivateCatalog({ row, store, onRevision }: Props) {
+export function PrivateCatalog({ row, store, onRevision, openCatalog, initialOrder }: Props) {
   const { t, lang } = useI18n();
   const { can } = usePermissions();
   const confirm = useConfirm();
@@ -73,6 +75,8 @@ export function PrivateCatalog({ row, store, onRevision }: Props) {
       setError(e.code?.startsWith('B2B_') ? e.code.slice(4) : 'offline');
     } finally { setBusy(false); }
   }
+
+  React.useEffect(()=>{ if(openCatalog) void run('view',0,''); },[openCatalog,row.id]);
 
   function quantity(item: CatalogOffer, value: number) {
     const next = { ...lines };
@@ -145,7 +149,7 @@ export function PrivateCatalog({ row, store, onRevision }: Props) {
         {summary.remaining > 0 && <span>{label('remaining')} <bdi>{usd(summary.remaining)}</bdi></span>}
       </div>}
     </>}
-    <TradeOrders row={row} cart={data && draft.ready ? lines : {}} cartNote={note}
+    <TradeOrders initialOrder={initialOrder} row={row} cart={data && draft.ready ? lines : {}} cartNote={note}
       cartVersion={draft.version} cartReady={draft.status==='saved'}
       onNote={value=>void draft.update({lines,note:value})} lockCart={setLocked} replaceCart={async fresh => {
       if (!Object.keys(fresh).length) draft.completed();

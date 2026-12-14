@@ -6,7 +6,7 @@ import { api } from '../../lib/api';
 import { usePermissions } from '../../lib/usePermissions';
 import { summarizeCatalog, type CatalogOffer, type Worksheet } from '../../lib/b2bCatalog';
 
-type Header = { id:string; state:string; revision:number; created_at:string; expires_at:string; total_usd:number };
+export type Header = { id:string; state:string; revision:number; created_at:string; expires_at:string; total_usd:number };
 type Line = CatalogOffer & { ordered:number; confirmed:number; shipped:number; cancelled:number; received:number };
 type Event = { id:string; action:string; actor:string; date:string; reason?:string; note?:string;
   quantities:Record<string,number>; remainder:Record<string,string> };
@@ -14,9 +14,10 @@ export type Detail = Header & {
   receipts?:Record<string,{event:string;shortages:Record<string,{qty:number;reason:string}>}>;
   pending?:{operation:'ship'|'receive';client_key:string};
   lines:Line[]; history:Event[]; terms:{ level:string; days:number; credit:number; minimum:number } };
-type Page = { pendingOrders?:string[]; orders:Header[]; more:boolean };
+export type Page = { pendingOrders?:string[]; orders:Header[]; more:boolean };
 type Props = {
   row:{ id:string; revision:number; selling:boolean; name:string; minimum:number; state:string };
+  initialOrder?:string;
   cart?:Worksheet;
   cartNote?:string;
   onNote?:(value:string)=>void;
@@ -28,7 +29,7 @@ type Props = {
 const reasons = ['short_stock','partial','reduced','damaged','cancelled','substituted','backordered','other'];
 const outstanding = (x:Line) => x.confirmed - x.shipped - x.cancelled;
 
-export function TradeOrders({row,cart = {},replaceCart,lockCart,cartNote,onNote,cartVersion,cartReady}:Props) {
+export function TradeOrders({row,initialOrder,cart = {},replaceCart,lockCart,cartNote,onNote,cartVersion,cartReady}:Props) {
   const { t,lang } = useI18n();
   const { can } = usePermissions();
   const ask = useConfirm();
@@ -38,7 +39,9 @@ export function TradeOrders({row,cart = {},replaceCart,lockCart,cartNote,onNote,
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const retry = useRef(new Map<string,string>());
-  if (!can('orders.view')) return null;
+  const view=can('orders.view');
+  React.useEffect(()=>{ if(view && initialOrder) void run('detail',initialOrder); },[initialOrder,view]);
+  if (!view) return null;
   const l = (key:string) => t('trade_'+key);
   const b = (key:string) => t('b2b_'+key);
   const money = (n:number) => new Intl.NumberFormat(lang,{style:'currency',currency:'USD',maximumFractionDigits:4}).format(n);
@@ -105,6 +108,7 @@ export function TradeOrders({row,cart = {},replaceCart,lockCart,cartNote,onNote,
       retry.current.set(key,String(request));
       const saved = await rpc<{order:string}>(cmd,{...payload,request,draft:!!draft});
       retry.current.delete(key);
+      window.dispatchEvent(new Event('trading-change'));
       if (submit) await replaceCart?.({});
       setOrder(undefined);
       setList(undefined);
@@ -196,7 +200,7 @@ export function TradeOrders({row,cart = {},replaceCart,lockCart,cartNote,onNote,
         </div>)}
       </details>
     </form>}
-    {order && <Receipts relationship={row.id} key={order.id+order.revision} order={order} receive={receive && !order.pending}
+    {order && <Receipts relationship={row.id} key={'receipts-'+order.id+order.revision} order={order} receive={receive && !order.pending}
       submit={form=>run('receive',order.id,page,form)}/>}
   </fieldset>;
 }

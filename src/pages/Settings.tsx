@@ -33,8 +33,9 @@ export default function Settings({ onShowUpdate }: { onShowUpdate: () => void })
   // Ctrl+Shift+O (Electron) deep-links here with ?section=connections.
   const [searchParams] = useSearchParams();
   useEffect(() => {
+    if (searchParams.get('section') === 'onlinestore' && canViewStore) setSection('onlinestore');
     if (searchParams.get('section') === 'connections' && window.electronAPI?.connections) setSection('connections');
-  }, [searchParams]);
+  }, [searchParams,canViewStore]);
 
   const fetchSettings = () => api.get<Record<string, string>>('/api/settings').then(setSettings).catch(() => {});
 
