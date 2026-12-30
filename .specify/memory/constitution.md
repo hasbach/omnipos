@@ -1,3 +1,12 @@
+<!--
+Sync Impact Report
+Version: 1.0.0 -> 1.1.0
+Changed: Security & Distribution Constraints. The repository that must stay public is now the installers repository;
+the code repository may be private once every register runs 1.18.0 or later.
+Principles added or removed: none
+Templates to update: none
+-->
+
 # OmniPOS Constitution
 
 ## Core Principles
@@ -91,8 +100,10 @@ Rationale: OmniPOS auto-updates on live registers; a surprise behaviour change c
 
 ## Security & Distribution Constraints
 
-- The GitHub repository MUST stay public: `electron-updater` reads releases unauthenticated. No
-  secrets, tokens, credentials or customer data are ever committed; secrets live in `.env` / local
+- The installers repository (`hasbach/omnipos-releases`) MUST stay public and hold no code: `electron-updater`
+  reads its releases unauthenticated, and no token goes into the app. The code repository MUST stay public until
+  every register runs 1.18.0 or later; after that it may be private. No
+  secrets, tokens, credentials or customer data are ever committed to either; secrets live in `.env` / local
   config only. New files are scanned for secrets before commit.
 - Releases are built with `electron-builder` (Windows installer + portable), the version in
   `package.json` is bumped, and a matching `vX.Y.Z` git tag is pushed. Publishing is a deliberate,
@@ -125,4 +136,4 @@ a principle, MINOR for a new principle or materially expanded guidance, PATCH fo
 Reviews of any change touching money, tenants, sync or permissions MUST verify compliance with
 Principles I–V.
 
-**Version**: 1.0.0 | **Ratified**: 2026-10-04 | **Last Amended**: 2026-10-04
+**Version**: 1.1.0 | **Ratified**: 2026-10-04 | **Last Amended**: 2026-12-30
