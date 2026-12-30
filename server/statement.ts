@@ -2,6 +2,7 @@ import { db } from './db.js';
 import { isRealMoney, REAL_MONEY_SQL } from './paymentMethods.js';
 import { balanceEffectOfUnpaid, unpaidFromPaid } from './balance.js';
 import { groupBundleLines } from './pricing.js';
+import { giftsAfterPaid } from '../src/lib/promotions.js';
 
 // Customer / supplier statement. Every row carries an `effect` (its change to the party's balance, in the
 // APP's sign convention: negative = they owe us / we owe the supplier). A reconciling "opening" row makes
@@ -116,7 +117,7 @@ function buildLedger(tenantId: number, stakeholderId: number | string): Ledger {
   const partyTx = (txTable: string) => `SELECT id FROM ${txTable} WHERE tenant_id = ? AND stakeholder_id = ?`;
   // INNER JOIN products, as before: a line whose product row is gone is not listed (nor counted).
   const itemsByTx = partyRows((txTable, archived) => `
-    SELECT ti.transaction_id, ti.quantity, ti.unit_price, ti.bundle_id, ti.bundle_name, ti.bundle_qty, ti.bundle_line, ti.promo_buy, p.name
+    SELECT ti.transaction_id, ti.product_id, ti.uom_id, ti.quantity, ti.unit_price, ti.bundle_id, ti.bundle_name, ti.bundle_qty, ti.bundle_line, ti.promo_buy, p.name
     FROM ${archived ? 'archived_transaction_items' : 'transaction_items'} ti JOIN products p ON ti.product_id = p.id
     WHERE ti.transaction_id IN (${partyTx(txTable)}) ORDER BY ti.transaction_id ASC, ti.id ASC
   `, tenantId, stakeholderId);
@@ -134,7 +135,7 @@ function buildLedger(tenantId: number, stakeholderId: number | string): Ledger {
   for (const t of txns) {
     const key = txKey(t.archived, t.id);
     txInfo.set(key, t);
-    const items = itemsByTx.get(key) || [];
+    const items = giftsAfterPaid(itemsByTx.get(key) || []);
     // A sold bundle reads as one entry ("2x Breakfast deal"), not as its component rows.
     const itemsList = groupBundleLines(items).map((e) => (e.kind === 'bundle' ? `${e.bundle_qty}x ${e.bundle_name}` : `${e.row.quantity}x ${e.row.name}${e.row.promo_buy ? ' (free)' : ''}`)).join(', ');
     const sign = t.type === 'refund' ? 1 : -1; // refund raises the balance; sale/purchase lowers it
@@ -380,7 +381,7 @@ function loadItemsFor(refs: Array<{ tx_id: number; archived: boolean }>): Map<st
 
 function shapeStatementItems(rows: any[]): StatementItem[] {
   // The component rows of one sold bundle print as ONE line: the bundle, its quantity and price.
-  return groupBundleLines(rows).map((entry): StatementItem => {
+  return groupBundleLines(giftsAfterPaid(rows)).map((entry): StatementItem => {
     if (entry.kind === 'bundle') {
       const per = entry.bundle_qty || 1;
       const components = entry.components.map((c) => ({ name: c.row.name, qty: Math.round((c.row.quantity / per) * 1000) / 1000 }));

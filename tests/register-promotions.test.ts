@@ -2,6 +2,7 @@
 // happens to stock, profit, returns, edits and settlement.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import { createTestApp, seedTenant } from './helpers/testApp.js';
 import { dealFor, giftsAfterPaid, giftsFor, giftsToReturn, type ProductPromo } from '../src/lib/promotions.js';
 import { buildReceiptBuffer } from '../server/printing/receipt.js';
@@ -236,6 +237,33 @@ test('where a promotion runs: register, online or both; one saved before stays o
   // A deleted promotion stops at once.
   await ok('DELETE', `/api/commerce/promotions/${old}`);
   assert.equal((await sell([item(2), item(1, { promo: true })])).body.code, 'PROMO_CHANGED');
+});
+
+test('lines pulled on another till in any order: the free one still comes after its paid one, on screen, receipt and statements', async () => {
+  const buyer = await customer({ name: 'Second till' });
+  const juice = (await ok('POST', '/api/products', { name: 'Juice', barcodes: ['J1'], price: 3, cost: 1, stock: 50, unit: 'pcs' })).id;
+  const sale = await sell([paid(10), free(1), { id: juice, quantity: 2 }], { stakeholder_id: buyer });
+  assert.equal(sale.status, 200, JSON.stringify(sale.body));
+  // The free line got the first number there.
+  app.db.prepare('UPDATE transaction_items SET id = id + 100000 WHERE transaction_id = ? AND promo_buy IS NULL').run(sale.body.id);
+  assert.deepEqual(lines(sale.body.id).map((l) => [l.quantity, l.promo_buy]), [[24, 10], [240, null], [2, null]]);
+  assert.deepEqual((await ok('GET', `/api/transactions/${sale.body.id}`)).items.map((i: any) => i.quantity), [240, 24, 2]);
+  assert.deepEqual((await ok('GET', `/api/transactions/${sale.body.id}/refundable`)).lines.map((l: any) => l.sold_qty), [10, 1, 2]);
+  const statement = JSON.stringify(await ok('GET', `/api/reports/customer-statement/${buyer}`));
+  assert.match(statement, /240x Water, 24x Water \(free\), 2x Juice/);
+  const open = await app.api('GET', `/api/reports/statement/${buyer}`, { tenantId: tenant });
+  assert.equal(open.status, 200);
+  assert.deepEqual(open.body.open.orders[0].items.map((i: any) => [i.name, i.qty]), [['Water', 10], ['Water', 1], ['Juice', 2]]);
+
+  const got: Buffer[] = [];
+  const printer = net.createServer((s) => { s.on('data', (d) => got.push(d)); });
+  await new Promise<void>((r) => printer.listen(0, '127.0.0.1', r));
+  try {
+    const id = app.db.prepare("INSERT INTO printers (tenant_id, name, type, connection, address, paper_width, is_default, enabled) VALUES (?, 'Till 2', 'receipt', 'network', ?, 80, 0, 1)").run(tenant, `127.0.0.1:${(printer.address() as any).port}`).lastInsertRowid;
+    await ok('POST', '/api/print/receipt', { transactionId: sale.body.id, printerId: Number(id) });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.match(Buffer.concat(got).toString('latin1'), /200\.00[^]*Free \(buy 10, get 1\)[^]*Juice[^]*TOTAL/);
+  } finally { printer.close(); }
 });
 
 test('no internet is told apart from a refusal by the cloud, so an online order can be sold without it', async () => {

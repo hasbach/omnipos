@@ -3459,7 +3459,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       const items = db.prepare(`
         SELECT ti.*, p.name FROM transaction_items ti JOIN products p ON ti.product_id = p.id WHERE ti.transaction_id = ?
       `).all(transactionId) as any[];
-      transaction.items = items.map((i: any) => ({
+      transaction.items = giftsAfterPaid(items).map((i: any) => ({
         ...i,
         price: i.unit_price,
         discount: i.discount_type ? { type: i.discount_type, value: i.discount_value } : undefined

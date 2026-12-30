@@ -278,7 +278,7 @@ test('a register-only promotion: used on sales here, unknown online, and the fre
     await second.sync();
     const [mineToo] = (await second.ok('GET', '/api/products')).filter((x: any) => x.name === 'Soap');
     assert.deepEqual([mineToo.stock, mineToo.promos?.map((x: any) => [x.buy, x.free])], [89, [[10, 1]]]);
-    assert.deepEqual((await second.sql('SELECT quantity,promo_buy FROM transaction_items WHERE product_id=? ORDER BY id', mineToo.id)).map((r) => [r.quantity, r.promo_buy]), [[10, null], [1, 10]]);
+    assert.deepEqual((await second.sql('SELECT quantity,promo_buy FROM transaction_items WHERE product_id=? ORDER BY quantity DESC', mineToo.id)).map((r) => [r.quantity, r.promo_buy]), [[10, null], [1, 10]]);
     // Switched off on the second till: the first one stops giving it after the next sync.
     await new Promise((r) => setTimeout(r, 1500));
     const [row] = await second.ok('GET', `/api/commerce/promotions?product_id=${mineToo.id}`);
