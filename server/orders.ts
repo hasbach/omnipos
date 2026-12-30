@@ -92,6 +92,8 @@ export function setupOrderRoutes(app: any, authenticate: any, broadcast: Functio
       lines.push({ product_id: line.product_id, uom_id: unit?.id ?? null,
         quantity: line.confirmed_qty * (removed ? line.unit_factor : 1),
         unit_price: line.unit_price_usd / (removed ? line.unit_factor : 1) });
+      if (line.free_qty > 0) lines.push({ product_id: line.product_id, uom_id: unit?.id ?? null, free: true,
+        quantity: line.free_qty * (removed ? line.unit_factor : 1), unit_price: 0 });
     }
     const digits = whatsappDigits(order.customer_phone);
     const customers = db.prepare("SELECT id, name, phone FROM stakeholders WHERE tenant_id = ? AND type = 'customer' AND deleted_at IS NULL ORDER BY id")

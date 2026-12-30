@@ -1776,7 +1776,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     if (taxError) return res.status(400).json({ error: taxError });
 
     const transaction = db.transaction((dryRun = false) => {
-      const orderPrices = hasOrder ? orderPricedItems(tenantId, orderGlobalId, items) : new Map<number, { perUnitUsd: number }>();
+      const orderPrices = hasOrder ? orderPricedItems(tenantId, orderGlobalId, items) : new Map<number, { perUnitUsd: number; free?: boolean }>();
       // Cache products fetched for this request — a purchase's WAC blend must see the running
       // cost/stock left by an EARLIER line for the same product in the same invoice, not the
       // stale value from the initial (pre-request) row.
@@ -1858,7 +1858,9 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
           }
           if (pricedInLocal) perUnit = perUnitLbp / lbpRate; // USD equivalent of the LBP price
           unitPrice = perUnit / factor; // stored per base piece
-          if (product.min_price && product.min_price > 0 && unitPrice < product.min_price && settings.enforce_min_price === '1') {
+          // Free pieces of an online order's promotion are meant to cost nothing: no minimum or cost guard.
+          const promised = !!orderPrices.get(idx)?.free;
+          if (!promised && product.min_price && product.min_price > 0 && unitPrice < product.min_price && settings.enforce_min_price === '1') {
             throw new ValidationError(
               `Price for product ${item.id} is below its minimum price of ${product.min_price}.`,
               400,
@@ -1891,7 +1893,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
               discountType, discountValue, line: ++bundleLineNo, idx,
             });
             const perBundleCost = bundleUnitCost(rows);
-            if (settings.allow_below_cost === '0' && perBundleCost > 0 && item.quantity > 0 && itemTotal / item.quantity < perBundleCost - 1e-9) {
+            if (!promised && settings.allow_below_cost === '0' && perBundleCost > 0 && item.quantity > 0 && itemTotal / item.quantity < perBundleCost - 1e-9) {
               throw new ValidationError(
                 `Price for product ${item.id} is below its cost of ${perBundleCost}.`,
                 400,
@@ -1910,7 +1912,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
           }
           // Optional guard: no sale line below cost (after the line's own discount; the invoice-level
           // discount is deliberately not considered).
-          if (settings.allow_below_cost === '0' && product.cost > 0 && pieces > 0 && itemTotal / pieces < product.cost - 1e-9) {
+          if (!promised && settings.allow_below_cost === '0' && product.cost > 0 && pieces > 0 && itemTotal / pieces < product.cost - 1e-9) {
             throw new ValidationError(
               `Price for product ${item.id} is below its cost of ${product.cost * factor}.`,
               400,

@@ -1,13 +1,16 @@
 import { Receipts } from './Receipts';
 import React, { useRef, useState } from 'react';
-import { Button, Field, Input, Select, useConfirm } from '../../components/ui';
+import { Button, Field, Input, Select, useConfirm, useToast } from '../../components/ui';
 import { useI18n } from '../../intl/index';
 import { api } from '../../lib/api';
 import { usePermissions } from '../../lib/usePermissions';
+import { promoFree } from '../../lib/unitKinds';
 import { summarizeCatalog, type CatalogOffer, type Worksheet } from '../../lib/b2bCatalog';
 
 export type Header = { id:string; state:string; revision:number; created_at:string; expires_at:string; total_usd:number };
-type Line = CatalogOffer & { ordered:number; confirmed:number; shipped:number; cancelled:number; received:number };
+type Line = CatalogOffer & { ordered:number; confirmed:number; shipped:number; cancelled:number; received:number;
+  /** Free goods of a promotion: the paid line they belong to. */ free_of?:string;
+  /** What the seller shares so that the item can be added to my products. */ details?:{ content?:{ qty:number; unit:string } | null } };
 type Event = { id:string; action:string; actor:string; date:string; reason?:string; note?:string;
   quantities:Record<string,number>; remainder:Record<string,string> };
 export type Detail = Header & {
@@ -27,12 +30,21 @@ type Props = {
   replaceCart?:(lines:Worksheet)=>Promise<void>;
 };
 const reasons = ['short_stock','partial','reduced','damaged','cancelled','substituted','backordered','other'];
+// Changing how many paid units are accepted or sent moves the free ones with them (they can still be typed over).
+function followFree(form:HTMLFormElement|null,order:Detail,paid:Line,value:number,pending:boolean) {
+  const gift = order.lines.find(x=>x.free_of===paid.offer);
+  const input = gift && form?.elements.namedItem(gift.offer) as HTMLInputElement|null;
+  if (!gift || !input || !paid.promo) return;
+  const due = pending ? promoFree(value,paid.promo) : promoFree(paid.shipped+value,paid.promo)-gift.shipped;
+  input.value = String(Math.max(0,Math.min(pending?gift.ordered:outstanding(gift),due)));
+}
 const outstanding = (x:Line) => x.confirmed - x.shipped - x.cancelled;
 
 export function TradeOrders({row,initialOrder,cart = {},replaceCart,lockCart,cartNote,onNote,cartVersion,cartReady}:Props) {
   const { t,lang } = useI18n();
   const { can } = usePermissions();
   const ask = useConfirm();
+  const toast = useToast();
   const [page,setPage] = useState(0);
   const [list,setList] = useState<Page>();
   const [order,setOrder] = useState<Detail>();
@@ -81,7 +93,8 @@ export function TradeOrders({row,initialOrder,cart = {},replaceCart,lockCart,car
       const reason = String(form?.get('reason') ?? '') || undefined;
       const shipment = form?.get('shipment') || undefined;
       const lines = cmd==='receive' && order ? Object.fromEntries(order.lines.map(({offer})=>[offer,{
-        qty:Number(form?.get(offer)),product:form?.get('product-'+offer),reason:form?.get('why-'+offer)
+        qty:Number(form?.get(offer)),product:form?.get('product-'+offer),reason:form?.get('why-'+offer),
+        pieces:Number(form?.get('pieces-'+offer))||undefined
       }])) : submit ? Object.fromEntries(Object.entries(cart).map(([key,x]) =>
         [key,{qty:x.quantity,price:x.item.price}])) : cmd === action && order ?
         Object.fromEntries(order.lines.map(({offer}) => [offer,{
@@ -106,10 +119,11 @@ export function TradeOrders({row,initialOrder,cart = {},replaceCart,lockCart,car
       const request = recovery ?? draft ?? retry.current.get(key) ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
         n => n.toString(16).padStart(2,'0')).join('');
       retry.current.set(key,String(request));
-      const saved = await rpc<{order:string}>(cmd,{...payload,request,draft:!!draft});
+      const saved = await rpc<{order:string;added?:string[]}>(cmd,{...payload,request,draft:!!draft});
       retry.current.delete(key);
       window.dispatchEvent(new Event('trading-change'));
       if (submit) await replaceCart?.({});
+      if (saved.added?.length) toast.success(t('trade_added_items').replace('{items}',saved.added.join(', ')));
       setOrder(undefined);
       setList(undefined);
       setPage(0);
@@ -122,7 +136,7 @@ export function TradeOrders({row,initialOrder,cart = {},replaceCart,lockCart,car
         try { setOrder(await rpc<Detail>('detail',{order:target})); }
         catch { /* Keep the last confirmed snapshot available offline. */ }
       }
-      setError(['pending','upgrade','busy_product','mapping','short_stock','invalid','unavailable','requote','below_minimum','excess','empty_action','reason_required'].includes(code) ? l(code) : b(code));
+      setError(['pending','upgrade','busy_product','mapping','short_stock','invalid','unavailable','requote','pieces','below_minimum','excess','empty_action','reason_required'].includes(code) ? l(code) : b(code));
     } finally { setBusy(false); lockCart?.(false); }
   }
 
@@ -171,13 +185,15 @@ export function TradeOrders({row,initialOrder,cart = {},replaceCart,lockCart,car
         {' · '}{b('minimum')} {money(order.terms.minimum)}</p>
       {order.lines.map(x=><div key={x.offer} className="flex flex-wrap items-end gap-2 border-t border-border pt-2">
         <div className="grow">
-          <strong><bdi>{x.title}</bdi> · {x.unit} · {money(x.price)}</strong>
+          <strong><bdi>{x.title}</bdi> · {x.unit} · {x.free_of ? <span className="text-success">{t('promo_free_goods')}</span> : money(x.price)}</strong>
+          {x.promo && <span className="ms-2 text-xs font-semibold text-success">{t('promo_line').replace('{buy}',String(x.promo.buy)).replace('{free}',String(x.promo.free))}</span>}
           <p className="text-xs">{(['ordered','confirmed','shipped','cancelled','received'] as const).map(k=>l(k)+' '+x[k]).join(' · ')}
             {open && <> · {l('remaining')} {outstanding(x)}</>}</p>
         </div>
         {edit && (pending || outstanding(x)>0) && <>
           <Field label={l(pending?'accept':'dispatch')} className="w-28">
-            <Input name={x.offer} type="number" required min={0} step={1} max={pending?x.ordered:outstanding(x)} defaultValue={pending?x.ordered:0}/>
+            <Input name={x.offer} type="number" required min={0} step={1} max={pending?x.ordered:outstanding(x)} defaultValue={pending?x.ordered:0}
+              onChange={e=>followFree(e.currentTarget.form,order,x,Number(e.currentTarget.value)||0,pending)}/>
           </Field>
           {!pending && <Field label={l('remaining')}><Select name={'rest-'+x.offer}
             options={['backorder','cancel'].map(value=>({value,label:l(value)}))}/></Field>}

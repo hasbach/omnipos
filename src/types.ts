@@ -64,6 +64,12 @@ export interface Product {
   /** 1 = a bundle: sells as the products in bundle_items (its own stock never moves). */
   is_bundle?: number;
   bundle_items?: BundleItem[];
+  /** Sold by the box: what one contains, for customers who sell by the piece. */
+  content_qty?: number | null;
+  content_unit?: string | null;
+  content_barcode?: string | null;
+  /** 1 = added by a supplier order; nobody has checked its price and details yet. */
+  needs_review?: number | null;
 }
 
 /** One product inside a bundle, with the component's current name/price/stock (GET /api/products). */

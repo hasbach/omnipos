@@ -293,7 +293,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
       }
       orderCart.push({
         ...product,
-        line_key: cartLineKey(product.id, unit ? unit.id : null),
+        line_key: cartLineKey(product.id, unit ? unit.id : null) + (line.free ? '#free' : ''),
         uom_id: unit ? unit.id : null,
         uom_name: unit ? unit.name : null,
         uom_factor: unit ? unit.factor : null,
