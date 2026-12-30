@@ -10,7 +10,7 @@ export interface StatementLabels {
   orderTotal: string; paid: string; returned: string; remaining: string; totalDue: string; totalWeOwe: string;
   noUnpaid: string; creditBalance: string;
   date: string; ref: string; description: string; debit: string; credit: string; balance: string;
-  openingBalance: string; closingBalance: string; totalDebit: string; totalCredit: string; noActivity: string;
+  openingBalance: string; closingBalance: string; totalDebit: string; totalCredit: string; periodDifference: string; noActivity: string;
   balanceDue: string; balanceWeOwe: string; balanceCredit: string; balanceSettled: string;
   signature: string;
   kinds: Record<string, string>;
@@ -25,7 +25,7 @@ const en: StatementLabels = {
   orderTotal: 'Order total', paid: 'Paid', returned: 'Returned', remaining: 'Remaining', totalDue: 'Total due', totalWeOwe: 'Total we owe',
   noUnpaid: 'No unpaid orders', creditBalance: 'Credit balance',
   date: 'Date', ref: 'Ref', description: 'Description', debit: 'Debit', credit: 'Credit', balance: 'Balance',
-  openingBalance: 'Opening balance', closingBalance: 'Closing balance', totalDebit: 'Total debit', totalCredit: 'Total credit', noActivity: 'No activity in this period',
+  openingBalance: 'Opening balance', closingBalance: 'Closing balance', totalDebit: 'Total debit', totalCredit: 'Total credit', periodDifference: 'Difference (this period only)', noActivity: 'No activity in this period',
   balanceDue: 'Due', balanceWeOwe: 'We owe', balanceCredit: 'Credit', balanceSettled: 'Settled',
   signature: 'Signature',
   kinds: {
@@ -44,7 +44,7 @@ const ar: StatementLabels = {
   orderTotal: 'مجموع الطلب', paid: 'المدفوع', returned: 'مرتجع', remaining: 'المتبقي', totalDue: 'المبلغ المستحق', totalWeOwe: 'المبلغ المستحق علينا',
   noUnpaid: 'لا توجد طلبات غير مدفوعة', creditBalance: 'رصيد دائن',
   date: 'التاريخ', ref: 'المرجع', description: 'البيان', debit: 'مدين', credit: 'دائن', balance: 'الرصيد',
-  openingBalance: 'الرصيد الافتتاحي', closingBalance: 'الرصيد الختامي', totalDebit: 'مجموع المدين', totalCredit: 'مجموع الدائن', noActivity: 'لا توجد حركة في هذه الفترة',
+  openingBalance: 'الرصيد الافتتاحي', closingBalance: 'الرصيد الختامي', totalDebit: 'مجموع المدين', totalCredit: 'مجموع الدائن', periodDifference: 'الفرق (هذه الفترة فقط)', noActivity: 'لا توجد حركة في هذه الفترة',
   balanceDue: 'مستحق', balanceWeOwe: 'علينا', balanceCredit: 'دائن', balanceSettled: 'مسدد',
   signature: 'التوقيع',
   kinds: {
@@ -63,7 +63,7 @@ const fr: StatementLabels = {
   orderTotal: 'Total commande', paid: 'Payé', returned: 'Retourné', remaining: 'Reste', totalDue: 'Total dû', totalWeOwe: 'Total que nous devons',
   noUnpaid: 'Aucune commande impayée', creditBalance: 'Solde créditeur',
   date: 'Date', ref: 'Réf', description: 'Libellé', debit: 'Débit', credit: 'Crédit', balance: 'Solde',
-  openingBalance: 'Solde d’ouverture', closingBalance: 'Solde de clôture', totalDebit: 'Total débit', totalCredit: 'Total crédit', noActivity: 'Aucun mouvement sur cette période',
+  openingBalance: 'Solde d’ouverture', closingBalance: 'Solde de clôture', totalDebit: 'Total débit', totalCredit: 'Total crédit', periodDifference: 'Différence (cette période seule)', noActivity: 'Aucun mouvement sur cette période',
   balanceDue: 'Dû', balanceWeOwe: 'Nous devons', balanceCredit: 'Crédit', balanceSettled: 'Soldé',
   signature: 'Signature',
   kinds: {

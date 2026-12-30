@@ -89,6 +89,14 @@ export function buildStatementBuffer(opts: { doc: StatementDocument; paperWidth?
       for (const it of r.items || []) p.itemLine(`  ${itemName(it)}`, it.qty, usd(it.line_total));
     }
     p.hr();
+    p.kv(L.totalDebit, usd(a.total_debit));
+    p.kv(L.totalCredit, usd(a.total_credit));
+    p.bold(true);
+    p.kv(L.periodDifference, balanceText(a.difference, doc.party.type, L));
+    p.bold(false);
+    const diffLocal = Math.abs(a.difference) >= 0.005 ? localAmount(Math.abs(a.difference), doc.local_currency) : null;
+    if (diffLocal) p.kv('', `~ ${diffLocal}`);
+    p.hr();
     p.bold(true);
     p.kv(L.closingBalance, balanceText(a.closing, doc.party.type, L));
     p.bold(false);

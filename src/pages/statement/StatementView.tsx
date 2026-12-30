@@ -107,15 +107,22 @@ export function StatementView({ stakeholder }: StatementViewProps) {
     setBusy(true);
     try {
       const doc = await api.get<any>(`/api/reports/statement/${stakeholder.id}?${query('activity', range)}`);
-      const rows = doc.activity.rows as any[];
       const L = doc.labels;
+      const a = doc.activity;
+      const sum = (label: string, extra: any) => ({ date_label: '', reference: '', label, debit: 0, credit: 0, balance: null, ...extra });
+      // Same summary as the printed page: opening, movements, period totals, this period's difference, closing.
+      const rows = [
+        sum(L.openingBalance, { balance: a.opening }), ...a.rows,
+        sum(`${L.totalDebit} / ${L.totalCredit}`, { debit: a.total_debit, credit: a.total_credit }),
+        sum(L.periodDifference, { balance: a.difference }), sum(L.closingBalance, { balance: a.closing }),
+      ] as any[];
       exportRowsToExcel(rows, [
         { key: 'date', header: L.date, value: (r) => r.date_label },
         { key: 'ref', header: L.ref, value: (r) => r.reference },
         { key: 'desc', header: L.description, value: (r) => (r.original_label ? `${r.label} (${r.original_label})` : r.label) },
         { key: 'debit', header: L.debit, value: (r) => (r.debit ? money2(r.debit) : ''), align: 'right' },
         { key: 'credit', header: L.credit, value: (r) => (r.credit ? money2(r.credit) : ''), align: 'right' },
-        { key: 'balance', header: L.balance, value: (r) => money2(r.balance), align: 'right' },
+        { key: 'balance', header: L.balance, value: (r) => (r.balance === null ? '' : money2(r.balance)), align: 'right' },
       ], {
         fileName: `statement-${partyDisplayName(stakeholder.name, t)}-${range.from}-${range.to}`,
         title: `${L.title} — ${L.accountActivity}`,
