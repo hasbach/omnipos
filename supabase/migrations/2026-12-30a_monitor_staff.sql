@@ -82,7 +82,7 @@ end $$;
 create or replace function public._monitor_setting(p_tenant uuid,p_key text) returns text
 language sql stable security definer set search_path='' as $$
   select s.value from public.settings s where s.tenant_id=p_tenant and s.key=p_key and s.deleted_at is null
-  order by s.updated_at desc nulls last,s.created_at desc nulls last limit 1
+  order by s.updated_at desc nulls last,s.created_at desc nulls last,s.synced_at desc nulls last limit 1
 $$;
 
 -- Mirrors server/permissions.ts permissionsForRole for the permissions the monitor uses.

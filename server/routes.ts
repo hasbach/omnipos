@@ -1,6 +1,6 @@
 import { advancePurchase, setupPurchaseDrafts } from './purchaseDrafts.js';
 import { monitorSummary } from './monitorSummary.js';
-import { writeProductFields } from './productEditFields.js';
+import { writeProductContent, writeProductFields } from './productEditFields.js';
 import { setupLbpRateAlertRoutes, refreshLbpRateBriefing } from './lbpRateAlertData.js';
 import { setupAssistantRoutes } from './assistant/routes.js';
 import { setupPurchaseScanRoutes } from './purchaseScan/routes.js';
@@ -1167,6 +1167,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
           db.prepare("UPDATE products SET stock = 0 WHERE id = ? AND tenant_id = ?").run(newId, tenantId);
         }
         saveProductBarcodesAndUnits(tenantId, newId, true, barcodes, units);
+        writeProductContent(tenantId, newId, req.body);
         return newId;
       })();
 
@@ -1195,6 +1196,11 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
         // of a product that isn't this tenant's.
         if (info.changes > 0) saveProductBundle(tenantId, Number(id), false, is_bundle, bundle_items);
         if (info.changes > 0) saveProductBarcodesAndUnits(tenantId, Number(id), false, barcodes, units);
+        if (info.changes > 0) {
+          writeProductContent(tenantId, id, req.body);
+          // Saved in the editor = checked by a person (items added by a supplier order start as "to check").
+          db.prepare("UPDATE products SET needs_review = NULL WHERE id = ? AND tenant_id = ? AND needs_review IS NOT NULL").run(id, tenantId);
+        }
         // `active` is optional: absent leaves the product's enabled/disabled state unchanged.
         if (info.changes > 0 && active !== undefined && active !== null) {
           db.prepare("UPDATE products SET active = ? WHERE id = ? AND tenant_id = ?").run(active === 0 || active === false || active === '0' ? 0 : 1, id, tenantId);

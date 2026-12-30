@@ -16,6 +16,7 @@ function validate(data:any,receipt:boolean) {
     if (receipt) {
       // Incomplete counts, matches and reasons are valid until Receive.
       if (typeof line.qty!=='string' || line.qty.length>24 || typeof line.product!=='string' || line.product.length>128
+          || (line.pieces!==undefined && (typeof line.pieces!=='string' || line.pieces.length>24))
           || !['','damaged','missing','rejected','other'].includes(line.reason)) throw invalid();
     } else {
       const item = line.item;

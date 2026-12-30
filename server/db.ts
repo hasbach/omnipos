@@ -496,6 +496,41 @@ for (const t of ['transaction_items', 'archived_transaction_items']) {
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN bundle_line INTEGER;`); } catch {}
 }
 
+// A product sold "by the box" (base unit = box): what one of them contains, for customers who sell by the piece.
+try { db.exec("ALTER TABLE products ADD COLUMN content_qty REAL;"); } catch {}
+try { db.exec("ALTER TABLE products ADD COLUMN content_unit TEXT;"); } catch {}
+try { db.exec("ALTER TABLE products ADD COLUMN content_barcode TEXT;"); } catch {}
+// 1 = added by a supplier order, nobody has checked its price and details in the product editor yet.
+try { db.exec("ALTER TABLE products ADD COLUMN needs_review INTEGER;"); } catch {}
+// Promotions (buy 10, get 1 free) for the marketplace and the online store, and which local product (and how many
+// pieces of it) a supplier's item is. Both sync; dates are ISO instants.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS product_promotions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    unit_scope TEXT NOT NULL DEFAULT 'any',
+    uom_id INTEGER,
+    buy_qty REAL NOT NULL,
+    free_qty REAL NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'all',
+    starts_at TEXT,
+    ends_at TEXT,
+    active INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE INDEX IF NOT EXISTS idx_product_promotions_product ON product_promotions(tenant_id, product_id);
+  CREATE TABLE IF NOT EXISTS b2b_product_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL,
+    relationship_id TEXT NOT NULL,
+    listing TEXT NOT NULL,
+    offer TEXT NOT NULL,
+    product_id INTEGER,
+    pieces REAL
+  );
+  CREATE INDEX IF NOT EXISTS idx_b2b_product_links_offer ON b2b_product_links(tenant_id, relationship_id, offer);
+`);
+
 // Same rule as unit_cost above: live column => archived twin => copied by settlement.
 for (const t of ['transaction_items', 'archived_transaction_items']) {
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN uom_id INTEGER;`); } catch {}
@@ -794,6 +829,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_order_events_order ON order_events(order_id);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_order ON transactions(order_global_id) WHERE order_global_id IS NOT NULL;
 `);
+// The promotion an online order line got, and the free pieces it brings (decided by the cloud).
+for (const col of ['promo_buy', 'promo_free', 'free_qty']) { try { db.exec(`ALTER TABLE order_lines ADD COLUMN ${col} REAL;`); } catch {} }
 
 // OmniPulse OR (Paid Add-On Module): Operations Research tables (Owner Draw, PO Cash-Lock,
 // 5-Minute ABC Cycle Count, Virtual Cash Buckets, Fixed Obligations, Nightly Pipeline).

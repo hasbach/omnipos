@@ -408,6 +408,10 @@ export const ROUTE_RULES: RouteRule[] = [
       ...(req.body?.cmd === 'view' ? [] : ['store.publish']),
       ...(['price','reset'].includes(req.body?.cmd) ? ['products.edit'] : [])]
   }) },
+  { method: 'POST', pattern: '/api/commerce/match', need: { allOf: ['store.manage','orders.view','orders.manage','purchases.edit','stock.adjust','products.view'] } },
+  { method: 'GET', pattern: '/api/commerce/promotions', need: 'store.view' },
+  { method: 'POST', pattern: '/api/commerce/promotions', need: 'store.publish' },
+  { method: 'DELETE', pattern: '/api/commerce/promotions/:id', need: 'store.publish' },
   { method: 'PUT', pattern: '/api/commerce/status', need: 'store.manage' },
   { method: 'GET', pattern: '/api/commerce/stores/:id/blocked-phones', need: 'orders.manage' },
   { method: 'POST', pattern: '/api/commerce/stores/:id/blocked-phones', need: 'orders.manage' },

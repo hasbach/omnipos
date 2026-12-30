@@ -17,6 +17,8 @@ const fkMap: Record<string, Record<string, string>> = {
   product_barcodes: { product_id: 'products' },
   product_units: { tenant_id: 'tenants', product_id: 'products' },
   product_bundle_items: { tenant_id: 'tenants', bundle_id: 'products', component_id: 'products' },
+  product_promotions: { tenant_id: 'tenants', product_id: 'products', uom_id: 'product_units' },
+  b2b_product_links: { tenant_id: 'tenants', product_id: 'products' },
   stakeholders: { tenant_id: 'tenants' },
   users: { tenant_id: 'tenants' },
   transactions: { tenant_id: 'tenants', stakeholder_id: 'stakeholders', user_id: 'users' },
@@ -230,6 +232,7 @@ async function retireCloudBarcodeDuplicates(client: SupabaseClient, rows: any[])
 const QUANTITY_COLUMNS: Record<string, string[]> = {
   products: ['stock', 'reorder_point', 'units_per_package'],
   product_bundle_items: ['quantity'],
+  b2b_product_links: ['pieces'],
   transaction_items: ['bundle_qty'],
 };
 // Columns that exist only in the local database and must never be pushed.
@@ -261,6 +264,7 @@ export const NATURAL_KEYS: Record<string, string[]> = {
 // `_migrations` and re-marks the rows holding a value as unsynced, so values set before the cloud
 // migration get pushed once.
 export const OPTIONAL_CLOUD_COLUMNS: Record<string, string[]> = {
+  products: ['content_qty', 'content_unit', 'content_barcode', 'needs_review'],
   or_owner_draws: ['core_cash_global_id'],
   or_tenant_config: ['owner_stakeholder_id', 'payables_reserve_days'],
   or_supplier_profiles: ['payment_terms_days'],
@@ -326,7 +330,7 @@ const OR_SYNC_TABLES = [
 ];
 
 const PUSH_TABLES = [
-  'products', 'product_barcodes', 'product_units', 'product_bundle_items', 'stores', 'store_listings', 'stakeholders', 'users',
+  'products', 'product_barcodes', 'product_units', 'product_bundle_items', 'product_promotions', 'b2b_product_links', 'stores', 'store_listings', 'stakeholders', 'users',
   'transactions', 'transaction_items', 'payments',
   'currencies', 'settings', 'cash_flow_categories', 'cash_flow', 'daily_reports', 'cashier_shifts', 'settlement_corrections',
   ...OR_SYNC_TABLES,
@@ -336,7 +340,7 @@ export const ORDER_PULL_TABLES = ['orders', 'order_lines', 'order_events'];
 const CLOUD_AUTHORITATIVE = new Set(['tenants', 'orders', 'order_lines', 'order_events']);
 export const HOT_PULL_TABLES = [
   ...ORDER_PULL_TABLES,
-  'products', 'product_barcodes', 'product_units', 'product_bundle_items', 'stakeholders', 'users',
+  'products', 'product_barcodes', 'product_units', 'product_bundle_items', 'product_promotions', 'b2b_product_links', 'stakeholders', 'users',
   'transactions', 'transaction_items', 'payments', 'cash_flow',
 ];
 export const COLD_PULL_TABLES = [
@@ -348,7 +352,7 @@ export const COLD_PULL_TABLES = [
 // Pull order: parents before children (FK translation needs the parent row locally).
 const PULL_TABLES = [
   'tenants',
-  'products', 'product_barcodes', 'product_units', 'product_bundle_items', 'stores', 'store_listings', ...ORDER_PULL_TABLES, 'stakeholders', 'users',
+  'products', 'product_barcodes', 'product_units', 'product_bundle_items', 'product_promotions', 'b2b_product_links', 'stores', 'store_listings', ...ORDER_PULL_TABLES, 'stakeholders', 'users',
   'transactions', 'transaction_items', 'payments',
   'currencies', 'settings', 'cash_flow_categories', 'cash_flow', 'daily_reports', 'cashier_shifts', 'settlement_corrections',
   ...OR_SYNC_TABLES,

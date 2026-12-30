@@ -3,14 +3,19 @@ import { db, logAction } from './db.js';
 import { ValidationError } from './errors.js';
 import { callRpc } from './cloudCall.js';
 import { adjustProductStockCore } from './or/coreBridge.js';
+import { applyPurchaseCost } from './costing.js';
+import { updatePurchaseProductCost } from './purchaseCost.js';
+import { addSupplierProduct, matchLine, ownProduct, remember, settleNewProduct, type SupplierLine } from './b2bProducts.js';
 
 type Action = 'ship' | 'receive';
-type Move = { product:string; base:string; delta:number; offers:string[]; cost:number };
+// `pieces`: MY base units in one of the supplier's units. `price`: paid for one of those units (0 = free goods).
+type Part = { offer:string; qty:number; pieces:number; price:number };
+type Move = { product:string; base:string; delta:number; offers:string[]; cost:number; parts?:Part[] };
 type Job = {
   tenant_id:number; user_id:number|null; order_id:string; relationship_id:string;
   operation:Action; client_key:string; request_id:string; body:string; moves:string; event_id:string|null;
 };
-type Line = { offer:string; listing:string; key:string; base:string; factor:number };
+type Line = SupplierLine;
 type Reply = { order:string; event:string; revision:number; state:string; error?:string; replayed?:boolean };
 type Snapshot = { receipts?:object; id:string; revision:number; lines:Line[]; error?:string };
 function reject(code:string):never {
@@ -38,7 +43,7 @@ function supplierProduct(tenant:number,line:Line) {
     where l.tenant_id=? and l.global_id=? and l.deleted_at is null`).get(tenant,line.listing) as any;
   // Same binding as _b2b_offers. A reused listing must never debit a replacement SKU.
   if (!p?.global_id || crypto.createHash('md5').update(
-    [line.listing,p.global_id,line.key,line.factor,line.base].join(':')).digest('hex') !== line.offer) reject('mapping');
+    [line.listing,p.global_id,line.key,line.factor,line.base].join(':')).digest('hex') !== (line.free_of ?? line.offer)) reject('mapping');
   return p.global_id as string;
 }
 
@@ -53,17 +58,38 @@ async function prepare(tenant:number,user:number|null,cmd:Action,p:any):Promise<
   if (!lines || Object.keys(lines).length!==detail.lines.length) reject('invalid');
   const grouped = new Map<string,Move>();
   const items:Record<string,object> = {};
+  const chosen = new Map<string,string>(); // offer -> product added for it during this request
+  const learned:{line:Line;product:string;pieces:number}[] = [];
   for (const line of detail.lines) {
     const x = lines[line.offer];
     if (!Number.isSafeInteger(x?.qty) || x.qty<0 || x.qty>999999) reject('invalid');
     items[line.offer] = cmd==='ship' ? {qty:x.qty,rest:x.rest} : {qty:x.qty,reason:x.reason};
     if (!x.qty) continue;
-    const global = cmd==='ship' ? supplierProduct(tenant,line) : x.product;
+    let global = cmd==='ship' ? supplierProduct(tenant,line) : x.product;
     if (typeof global!=='string' || !global) reject('mapping');
-    const sku = product(tenant,global,line.base);
-    const move = grouped.get(global) ?? {product:global,base:line.base,delta:0,offers:[] as string[],cost:sku.cost??0};
+    let pieces = line.factor;
+    if (cmd==='receive') {
+      if (x.pieces!==undefined && x.pieces!==null && !(typeof x.pieces==='number' && x.pieces>0 && x.pieces<=1e6)) reject('pieces');
+      if (global==='new') {
+        global = chosen.get(line.listing) ?? matchLine(tenant,id,line).product ?? addSupplierProduct(tenant,user,id,line);
+        chosen.set(line.listing,global);
+      }
+      if (!ownProduct(tenant,global)) reject('mapping');
+      const known = matchLine(tenant,id,line);
+      pieces = x.pieces ?? (known.product===global && known.sure ? known.pieces : null);
+      if (!pieces) {
+        remember(tenant,id,line,global,null);
+        const own = matchLine(tenant,id,line);
+        pieces = own.sure && own.pieces ? own.pieces : 0;
+      }
+      if (!pieces) reject('pieces');
+      learned.push({line,product:global,pieces});
+    }
+    const sku = cmd==='ship' ? product(tenant,global,line.base) : ownProduct(tenant,global)!;
+    const move = grouped.get(global) ?? {product:global,base:cmd==='ship'?line.base:(sku as any).unit,delta:0,offers:[] as string[],cost:sku.cost??0,parts:[] as Part[]};
     move.offers.push(line.offer);
-    const amount = Math.round(x.qty*line.factor*1e6);
+    move.parts!.push({offer:line.offer,qty:x.qty,pieces,price:line.free_of?0:line.price});
+    const amount = Math.round(x.qty*pieces*1e6);
     if (!Number.isSafeInteger(amount) || amount<=0) reject('invalid');
     move.delta = (Math.round(move.delta*1e6)+(cmd==='ship'?-amount:amount))/1e6;
     if (cmd==='ship' && (sku.stock??0)+move.delta < -1e-8) reject('short_stock');
@@ -86,6 +112,8 @@ async function prepare(tenant:number,user:number|null,cmd:Action,p:any):Promise<
     (tenant_id,user_id,order_id,relationship_id,operation,client_key,request_id,body,moves)
     values (?,?,?,?,?,?,?,?,?)`).run(tenant,user,order,id,cmd,request,token,body,moves);
   if (!inserted.changes) reject('stale');
+  // What the person said about this supplier's units is kept, whatever happens to this delivery.
+  for (const {line,product:mine,pieces} of learned) { remember(tenant,id,line,mine,pieces); settleNewProduct(tenant,line,mine,pieces); }
   return {tenant_id:tenant,user_id:user,order_id:order,relationship_id:id,operation:cmd,
     client_key:request,request_id:token,body,moves,event_id:null};
 }
@@ -118,7 +146,14 @@ export async function fulfill(tenant:number,user:number|null,cmd:Action,p:any,no
       if (cmd==='receive') db.prepare('DELETE FROM b2b_drafts WHERE tenant_id=? AND relationship_id=? AND order_id=? AND shipment_id=?')
         .run(tenant,p.id,p.order,JSON.parse(body).shipment ?? null);
       for (const move of JSON.parse(moves) as Move[]) {
-        const sku = product(tenant,move.product,move.base);
+        const sku = cmd==='ship' || !move.parts ? product(tenant,move.product,move.base) : ownProduct(tenant,move.product);
+        if (!sku) reject('mapping');
+        if (cmd==='receive' && move.parts) {
+          // Free goods lower the cost of each piece: 10 boxes paid and 1 free is 11 boxes for the price of 10.
+          const paid = move.parts.reduce((n,x)=>n+x.qty*x.price,0);
+          if (paid>0 || (sku.stock??0)>0)
+            updatePurchaseProductCost(tenant,sku.id,applyPurchaseCost(sku.stock??0,sku.cost,move.delta,paid/move.delta));
+        }
         adjustProductStockCore({tenantId:tenant,userId:user_id,productId:sku.id,delta:move.delta,
           reason:'B2B '+cmd+' '+result.event+' / '+result.order});
         changed.push(sku.id);
