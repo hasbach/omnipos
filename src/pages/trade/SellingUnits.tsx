@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { Package } from 'lucide-react';
 import { Button, Checkbox, Switch, useToast } from '../../components/ui';
 import { useI18n } from '../../intl/index';
 import { api } from '../../lib/api';
@@ -37,7 +36,7 @@ export function SellingUnits() {
   };
   return (
     <fieldset disabled={!edit || busy} className="grid gap-4 rounded-xl border border-border bg-surface p-4">
-      <div><h3 className="flex items-center gap-2 font-semibold"><Package size={16} aria-hidden="true" /> {u('title')}</h3><p className="text-xs text-text-3">{u('help')}</p></div>
+      <p className="text-sm text-text-2">{u('help')}</p>
       <div className="flex flex-wrap items-center gap-2"><span className="text-xs text-text-3">{u('usual')}</span>
         {Object.entries(USUAL).map(([role, list]) => <Button key={role} size="sm" variant="secondary" onClick={() => setKinds(list)}>{t('chain_' + role)}</Button>)}
         <Button size="sm" variant="ghost" onClick={() => setKinds([])}>{u('all')}</Button></div>

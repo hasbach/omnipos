@@ -717,9 +717,10 @@ test('B2B drafts stay private and isolated, reject stale writes and clear only o
   let accepted=false, calls=0;
   session.__setClientFactory(()=>({
     auth:{setSession:async()=>({data:{}})},
-    rpc:async(fn:string,{payload}:any)=>{
-      calls++;
+    rpc:async(fn:string,{cmd,payload}:any)=>{
       assert.equal(fn,'b2b_trade');
+      if(cmd==='detail') return {data:{lines:[]}}; // after an order: which items are new here (1.18)
+      calls++;
       assert.equal(payload.request,version);
       assert.equal(payload.draft,undefined);
       return {data:accepted?{order,revision:1}:{error:'requote'}};

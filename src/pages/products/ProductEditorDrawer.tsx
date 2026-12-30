@@ -391,11 +391,11 @@ export function ProductEditorDrawer({ open, product, categories, localCurrency, 
 
               {!form.is_bundle && isContainer(form.unit) && (
                 <div className="grid gap-3 rounded-[var(--radius-card)] border border-border bg-surface-2 p-3">
-                  <p className="text-xs text-text-2">{t('content_help').replace('{unit}', form.unit)}</p>
+                  <p className="text-xs text-text-2">{t('content_help').split('{unit}').join(form.unit)}</p>
                   <div className="grid grid-cols-3 gap-3">
-                    <Field label={t('content_qty').replace('{unit}', form.unit)}><NumberInput min={0} step={1} value={form.content_qty || ''} onChange={(v) => update({ content_qty: v })} /></Field>
-                    <Field label={t('content_unit')}><Input value={form.content_unit} placeholder="pcs" onChange={(e) => update({ content_unit: e.target.value })} /></Field>
-                    <Field label={t('content_barcode')}><Input value={form.content_barcode} onChange={(e) => update({ content_barcode: e.target.value })} /></Field>
+                    <Field label={t('content_qty').replace('{unit}', form.unit)}><NumberInput aria-label={t('content_qty').replace('{unit}', form.unit)} min={0} step={1} value={form.content_qty || ''} onChange={(v) => update({ content_qty: v })} /></Field>
+                    <Field label={t('content_unit')}><Input aria-label={t('content_unit')} value={form.content_unit} placeholder="pcs" onChange={(e) => update({ content_unit: e.target.value })} /></Field>
+                    <Field label={t('content_barcode')}><Input aria-label={t('content_barcode')} value={form.content_barcode} onChange={(e) => update({ content_barcode: e.target.value })} /></Field>
                   </div>
                 </div>
               )}

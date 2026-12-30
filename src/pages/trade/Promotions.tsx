@@ -71,7 +71,7 @@ export function Promotions({ productId }: { productId?: number }) {
   return (
     <section className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-start gap-3">
-        <div className="me-auto min-w-0"><h3 className="flex items-center gap-2 font-semibold"><Gift size={16} aria-hidden="true" /> {p('title')}</h3>
+        <div className="me-auto min-w-0">{!!productId && <h3 className="flex items-center gap-2 font-semibold"><Gift size={16} aria-hidden="true" /> {p('title')}</h3>}
           <p className="text-xs text-text-3">{p('help')}</p></div>
         {edit && !draft && <Button size="sm" variant="primary" onClick={() => setDraft(fresh())}><Plus size={15} /> {p('add')}</Button>}
       </div>
@@ -81,17 +81,17 @@ export function Promotions({ productId }: { productId?: number }) {
             options={products.map((x) => ({ value: String(x.id), label: x.name, secondary: x.barcode || undefined }))}
             onChange={(v) => setDraft({ ...draft, product_id: Number(v) || null, unit: 'any' })} /></Field>}
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label={p('buy')} required><NumberInput min={1} step={1} value={draft.buy_qty} onChange={(v) => setDraft({ ...draft, buy_qty: v })} /></Field>
-            <Field label={p('free')} required><NumberInput min={1} step={1} value={draft.free_qty} onChange={(v) => setDraft({ ...draft, free_qty: v })} /></Field>
-            <Field label={p('unit')}><Select value={draft.unit} onChange={(e) => setDraft({ ...draft, unit: e.target.value })} options={[
+            <Field label={p('buy')} required><NumberInput aria-label={p('buy')} min={1} step={1} value={draft.buy_qty} onChange={(v) => setDraft({ ...draft, buy_qty: v })} /></Field>
+            <Field label={p('free')} required><NumberInput aria-label={p('free')} min={1} step={1} value={draft.free_qty} onChange={(v) => setDraft({ ...draft, free_qty: v })} /></Field>
+            <Field label={p('unit')}><Select aria-label={p('unit')} value={draft.unit} onChange={(e) => setDraft({ ...draft, unit: e.target.value })} options={[
               { value: 'any', label: p('any_unit') }, { value: 'base', label: chosen?.unit || p('piece') },
               ...(chosen?.units || []).map((u) => ({ value: String(u.id), label: `${u.name} ×${u.factor}` }))]} /></Field>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label={p('where')}><Select value={draft.channel} onChange={(e) => setDraft({ ...draft, channel: e.target.value as Draft['channel'] })}
+            <Field label={p('where')}><Select aria-label={p('where')} value={draft.channel} onChange={(e) => setDraft({ ...draft, channel: e.target.value as Draft['channel'] })}
               options={(['all', 'b2b', 'store'] as const).map((value) => ({ value, label: p('in_' + value) }))} /></Field>
-            <Field label={p('from')} helper={p('from_help')}><Input type="date" value={draft.from} onChange={(e) => setDraft({ ...draft, from: e.target.value })} /></Field>
-            <Field label={p('to')} helper={p('to_help')}><Input type="date" value={draft.to} min={draft.from || undefined} onChange={(e) => setDraft({ ...draft, to: e.target.value })} /></Field>
+            <Field label={p('from')} helper={p('from_help')}><Input type="date" aria-label={p('from')} value={draft.from} onChange={(e) => setDraft({ ...draft, from: e.target.value })} /></Field>
+            <Field label={p('to')} helper={p('to_help')}><Input type="date" aria-label={p('to')} value={draft.to} min={draft.from || undefined} onChange={(e) => setDraft({ ...draft, to: e.target.value })} /></Field>
           </div>
           <p className="rounded-lg bg-primary-soft px-3 py-2 text-sm font-medium text-primary">{p('example', { buy: draft.buy_qty || 0, free: draft.free_qty || 0, double: (draft.buy_qty || 0) * 2, gift: (draft.free_qty || 0) * 2 })}</p>
           <div className="flex flex-wrap items-center gap-3">

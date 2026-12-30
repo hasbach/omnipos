@@ -5,7 +5,7 @@ import { callRpc } from './cloudCall.js';
 import { adjustProductStockCore } from './or/coreBridge.js';
 import { applyPurchaseCost } from './costing.js';
 import { updatePurchaseProductCost } from './purchaseCost.js';
-import { addSupplierProduct, matchLine, ownProduct, remember, settleNewProduct, type SupplierLine } from './b2bProducts.js';
+import { addSupplierProduct, conversion, matchLine, ownProduct, remember, settleNewProduct, type SupplierLine } from './b2bProducts.js';
 
 type Action = 'ship' | 'receive';
 // `pieces`: MY base units in one of the supplier's units. `price`: paid for one of those units (0 = free goods).
@@ -78,9 +78,8 @@ async function prepare(tenant:number,user:number|null,cmd:Action,p:any):Promise<
       const known = matchLine(tenant,id,line);
       pieces = x.pieces ?? (known.product===global && known.sure ? known.pieces : null);
       if (!pieces) {
-        remember(tenant,id,line,global,null);
-        const own = matchLine(tenant,id,line);
-        pieces = own.sure && own.pieces ? own.pieces : 0;
+        const own = conversion(tenant,global,line);
+        pieces = own?.sure ? own.pieces : 0;
       }
       if (!pieces) reject('pieces');
       learned.push({line,product:global,pieces});
@@ -112,8 +111,12 @@ async function prepare(tenant:number,user:number|null,cmd:Action,p:any):Promise<
     (tenant_id,user_id,order_id,relationship_id,operation,client_key,request_id,body,moves)
     values (?,?,?,?,?,?,?,?,?)`).run(tenant,user,order,id,cmd,request,token,body,moves);
   if (!inserted.changes) reject('stale');
-  // What the person said about this supplier's units is kept, whatever happens to this delivery.
-  for (const {line,product:mine,pieces} of learned) { remember(tenant,id,line,mine,pieces); settleNewProduct(tenant,line,mine,pieces); }
+  // What the person said about this supplier's units is kept, whatever happens to this delivery - and a problem
+  // here never stops the delivery itself.
+  for (const {line,product:mine,pieces} of learned) {
+    try { remember(tenant,id,line,mine,pieces); settleNewProduct(tenant,line,mine,pieces); }
+    catch (e) { console.error('[b2b] supplier item not remembered:', e instanceof Error ? e.message : e); }
+  }
   return {tenant_id:tenant,user_id:user,order_id:order,relationship_id:id,operation:cmd,
     client_key:request,request_id:token,body,moves,event_id:null};
 }

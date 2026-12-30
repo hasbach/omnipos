@@ -53,6 +53,12 @@ function convert(tenant: number, mine: Mine, line: SupplierLine): { pieces: numb
   return piecesFor({ unit: line.unit, factor: line.factor, base: line.base, content: content(line) }, { unit: mine.unit, units });
 }
 
+/** Same, for a product of mine chosen by hand. */
+export function conversion(tenant: number, product: string, line: SupplierLine) {
+  const mine = ownProduct(tenant, product);
+  return mine ? convert(tenant, mine, line) : null;
+}
+
 export function matchLine(tenant: number, relationship: string, line: SupplierLine): Match {
   const offer = line.free_of || line.offer; // free goods are the same item as the paid ones
   const links = db.prepare(`SELECT p.global_id, l.pieces, l.offer FROM b2b_product_links l JOIN products p ON p.id=l.product_id AND p.tenant_id=l.tenant_id
@@ -140,7 +146,7 @@ export function addSupplierProduct(tenant: number, user: number | null, relation
 /** Remembers the answer for this supplier item and unit. */
 export function remember(tenant: number, relationship: string, line: SupplierLine, product: string, pieces: number | null) {
   const mine = db.prepare('SELECT id FROM products WHERE tenant_id=? AND global_id=?').get(tenant, product) as { id: number } | undefined;
-  if (!mine) return;
+  if (!mine || !line.listing) return;
   const offer = line.free_of || line.offer;
   const row = db.prepare('SELECT id, product_id, pieces FROM b2b_product_links WHERE tenant_id=? AND relationship_id=? AND offer=? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC').get(tenant, relationship, offer) as any;
   if (row) {
