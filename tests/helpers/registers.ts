@@ -14,9 +14,10 @@ export interface Register {
   close: () => Promise<void>;
 }
 
-export async function startRegister(cloudUrl: string, email: string, password: string): Promise<Register> {
-  const file = fileURLToPath(new URL('./registerProcess.ts', import.meta.url));
-  const child: ChildProcess = fork(file, [], { env: { ...process.env, SUPABASE_URL: cloudUrl }, execArgv: ['--import', 'tsx'], stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+/** `script`: another version's registerProcess.ts; `dir`: an existing register folder to open. */
+export async function startRegister(cloudUrl: string, email: string, password: string, other: { script?: string; dir?: string } = {}): Promise<Register> {
+  const file = other.script || fileURLToPath(new URL('./registerProcess.ts', import.meta.url));
+  const child: ChildProcess = fork(file, [], { env: { ...process.env, SUPABASE_URL: cloudUrl, ...(other.dir ? { OMNIPOS_TEST_DIR: other.dir } : {}) }, execArgv: ['--import', 'tsx'], stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   let output = '';
   child.stdout?.on('data', (d) => { output += d; });
   child.stderr?.on('data', (d) => { output += d; });
