@@ -135,7 +135,7 @@ test("asset version matches all six assets (sha256, LF-normalised)", async () =>
   assert.ok(body(home).includes("/storefront.css?v=test"), "pages reference the versioned stylesheet");
 });
 
-test('online order budgets: order.js ≤ 12 KB LF and a 50-line status page ≤ 30 KB', async () => {
+test('online order budgets: order.js ≤ 13 KB LF and a 50-line status page ≤ 30 KB', async () => {
   const fs = await import('node:fs');
   const { LIMITS } = await import('../storefront/src/limits.js');
   const { FixtureOrderGateway } = await import('../storefront/src/fixture.js');
@@ -169,7 +169,7 @@ test("page weight: home with 48 cards ≤ 60 KB, stylesheet ≤ 24 KB, script �
   assert.ok(fs.statSync("storefront/public/storefront.js").size <= LIMITS.jsBytes);
 });
 
-test("003 page weight: home with 48 cards and ordering on ≤ 60 KB; cart.js ≤ 16 KB; checkout.js ≤ 10 KB", async () => {
+test("003 page weight: home with 48 cards and ordering on ≤ 60 KB; cart.js ≤ 17 KB; checkout.js ≤ 10 KB", async () => {
   const fs = await import("fs");
   const { LIMITS } = await import("../storefront/src/limits.js");
   const data = new FixtureSource(demoFixture(200, { ordering: true }));

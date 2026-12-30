@@ -46,6 +46,9 @@ export interface OrderLine {
   ordered_qty: number;
   confirmed_qty: number | null;
   shortfall_reason: ShortfallReason | null;
+  promo_buy?: number | null;
+  promo_free?: number | null;
+  free_qty?: number | null;
   unit_price_usd: number;
   unit_price_local: number | null;
   line_total_usd: number;
@@ -79,7 +82,7 @@ export interface OrderSaleDraft {
   order_global_id: string;
   number: string;
   stakeholder_id: number;
-  lines: { product_id: number; uom_id: number | null; quantity: number; unit_price: number }[];
+  lines: { product_id: number; uom_id: number | null; quantity: number; unit_price: number; promo?: { buy: number; free: number; most: number } }[];
   skipped: { line_no: number; product_name: string; reason: string }[];
   converted: { line_no: number; reason: string }[];
 }

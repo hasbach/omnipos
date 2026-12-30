@@ -140,6 +140,7 @@
         }
         node('strong', ' ' + C.fmtUsd(l.unit_price_usd), row, 'sf-new-price');
         if (l.line_total_local != null && q.local) node('span', ' · ' + C.fmtLocal(l.line_total_local), row);
+        if (l.free_qty > 0) node('p', ui('plus_free', { n: l.free_qty }), row, 'sf-promo');
         if (problems(l).indexOf('below_listing_minimum') >= 0) node('p', ui('minimum_blocks'), row);
       }
     });

@@ -11,6 +11,8 @@ import { db, logAction } from './db.js';
 import { businessAccount } from './b2bAccounting.js';
 import { tradeDraft, checkDraft } from './tradeDrafts.js';
 import { fulfill, pendingStock } from './b2bStock.js';
+import { addMissingProducts, matchLine, type SupplierLine } from './b2bProducts.js';
+import { deletePromotion, listPromotions, savePromotion } from './promotions.js';
 import { callRpc } from './cloudCall.js';
 import { ValidationError, validationErrorBody } from './errors.js';
 import { tierUnitPrice, uomUnitPrice } from './pricing.js';
@@ -812,7 +814,7 @@ async function blockedPhoneRpc(tenantId: number, storeId: number, action: 'list'
   return { ok: true };
 }
 
-export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (tenant:number,ids:number[])=>void = ()=>{}) {
+export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (tenant:number,ids:number[]|null)=>void = ()=>{}) {
   app.get('/api/commerce/status', authenticate, (req: any, res: any) => {
     res.json(commerceStatus(req.session.tenantId));
   });
@@ -929,6 +931,14 @@ export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (
       db.prepare("DELETE FROM b2b_drafts WHERE tenant_id=? AND user_id=? AND version=? AND relationship_id=? AND order_id=''")
         .run(tenantId,userId ?? 0,request,id);
     }
+    // First order of an item I don't have: it is added to my products now. Never undoes the order: an offline
+    // moment here is made up for when the delivery is received.
+    let added: string[] | undefined;
+    if (cmd==='submit' && value.order) {
+      const placed = await callRpc<{lines?:SupplierLine[]}>(tenantId,'b2b_trade',{cmd:'detail',payload:{id,order:value.order}});
+      if (placed.ok && placed.value?.lines) added = addMissingProducts(tenantId,userId,id,placed.value.lines);
+      if (added?.length) stockChanged(tenantId,[]);
+    }
     if (cmd==='list') {
       const pending = db.prepare(`select order_id from b2b_stock_jobs
         where tenant_id=? and relationship_id=? and event_id is null order by created_at`).all(tenantId,id) as {order_id:string}[];
@@ -937,8 +947,21 @@ export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (
     if (cmd==='detail' && typeof order==='string') return { ...value, pending:pendingStock(tenantId,id,order) };
     if (!readOnly && !value.replayed) logAction(tenantId, userId, 'b2b_order_' + cmd,
       JSON.stringify({ id, order: value.order, revision: value.revision, request, reason }));
-    return value;
+    return added?.length ? { ...value, added } : value;
   }));
+
+  // Receiving: which of my products each item is, and how many of my pieces one of the supplier's units brings.
+  app.post('/api/commerce/match', authenticate, handle((tenantId, _userId, req) => {
+    const { id, lines } = req.body ?? {};
+    if (!isCommerceEnabled(tenantId)) throw fail('Commerce disabled', 'B2B_disabled', undefined, 409);
+    if (typeof id !== 'string' || !Array.isArray(lines) || lines.length > 200
+      || lines.some((l: any) => typeof l?.offer !== 'string' || typeof l.listing !== 'string' || typeof l.title !== 'string' || !(l.factor > 0))) throw fail('Invalid order request', 'B2B_invalid');
+    return Object.fromEntries((lines as SupplierLine[]).map(l => [l.offer, matchLine(tenantId, id, l)]));
+  }));
+
+  app.get('/api/commerce/promotions', authenticate, handle((t, _u, req) => listPromotions(t, req.query.product_id ? id(req.query.product_id) : undefined)));
+  app.post('/api/commerce/promotions', authenticate, handle((t, u, req) => { const r = savePromotion(t, u, req.body); stockChanged(t, null); return r; }));
+  app.delete('/api/commerce/promotions/:id', authenticate, handle((t, u, req) => { const r = deletePromotion(t, u, id(req.params.id)); stockChanged(t, null); return r; }));
 
   app.post('/api/commerce/catalog', authenticate, handle(async (tenantId, userId, req) => {
     const { cmd, payload } = req.body ?? {};

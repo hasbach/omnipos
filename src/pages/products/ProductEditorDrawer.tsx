@@ -22,6 +22,8 @@ import { UnitsOfMeasureCard, unitToDraft, draftToPayload, validateUnits, type Un
 import { marginPct, markupPct, priceFromMarkup } from '../../lib/pricing';
 import { AdjustStockModal, AdjustStockTarget } from '../stock/AdjustStockModal';
 import { OnlineStoreCard } from './OnlineStoreCard';
+import { Promotions } from '../trade/Promotions';
+import { isContainer } from '../../lib/unitKinds';
 import { BundleCard, validateBundle, type BundleDraftItem } from './BundleCard';
 import { usePermissions } from '../../lib/usePermissions';
 
@@ -63,6 +65,9 @@ interface FormState {
   currency: string;
   is_bundle: 0 | 1;
   bundle_items: BundleDraftItem[];
+  content_qty: number;
+  content_unit: string;
+  content_barcode: string;
 }
 
 function blankForm(): FormState {
@@ -89,6 +94,9 @@ function blankForm(): FormState {
     currency: 'USD',
     is_bundle: 0,
     bundle_items: [],
+    content_qty: 0,
+    content_unit: '',
+    content_barcode: '',
   };
 }
 
@@ -117,6 +125,9 @@ function fromProduct(p: Product): FormState {
     currency: p.currency || 'USD',
     is_bundle: p.is_bundle ? 1 : 0,
     bundle_items: (p.bundle_items || []).map((b) => ({ component_id: b.component_id, quantity: b.quantity })),
+    content_qty: p.content_qty || 0,
+    content_unit: p.content_unit || '',
+    content_barcode: p.content_barcode || '',
   };
 }
 
@@ -247,6 +258,9 @@ export function ProductEditorDrawer({ open, product, categories, localCurrency, 
         units: form.is_bundle ? [] : form.units.map(draftToPayload),
         min_price: form.min_price || null,
         currency: form.currency || 'USD',
+        content_qty: isContainer(form.unit) && !form.is_bundle ? form.content_qty : 0,
+        content_unit: form.content_unit,
+        content_barcode: form.content_barcode,
         is_bundle: form.is_bundle,
         ...(form.is_bundle ? { bundle_items: form.bundle_items } : {}),
       };
@@ -374,6 +388,17 @@ export function ProductEditorDrawer({ open, product, categories, localCurrency, 
                   <Input value={form.unit} onChange={(e) => update({ unit: e.target.value })} placeholder={t('prod_unit_placeholder')} />
                 </Field>
               </div>
+
+              {!form.is_bundle && isContainer(form.unit) && (
+                <div className="grid gap-3 rounded-[var(--radius-card)] border border-border bg-surface-2 p-3">
+                  <p className="text-xs text-text-2">{t('content_help').split('{unit}').join(form.unit)}</p>
+                  <div className="grid grid-cols-3 gap-3">
+                    <Field label={t('content_qty').replace('{unit}', form.unit)}><NumberInput aria-label={t('content_qty').replace('{unit}', form.unit)} min={0} step={1} value={form.content_qty || ''} onChange={(v) => update({ content_qty: v })} /></Field>
+                    <Field label={t('content_unit')}><Input aria-label={t('content_unit')} value={form.content_unit} placeholder="pcs" onChange={(e) => update({ content_unit: e.target.value })} /></Field>
+                    <Field label={t('content_barcode')}><Input aria-label={t('content_barcode')} value={form.content_barcode} onChange={(e) => update({ content_barcode: e.target.value })} /></Field>
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-between rounded-[var(--radius-card)] border border-border bg-surface-2 px-4 py-3">
                 <div className="pe-4">
@@ -533,6 +558,7 @@ export function ProductEditorDrawer({ open, product, categories, localCurrency, 
               <Field label={t('prod_min_price', 'Minimum price (USD)')} helper={t('prod_min_price_helper')}>
                 <MoneyInput currencySymbol="$" value={form.min_price} onChange={(v) => update({ min_price: v })} />
               </Field>
+              {form.id && !form.is_bundle && canViewStore && <div className="border-t border-border pt-4"><Promotions productId={form.id} /></div>}
             </div>
           )}
 

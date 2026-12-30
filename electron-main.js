@@ -7,6 +7,7 @@ import { fork } from 'child_process';
 import { createRequire } from 'module';
 import dgram from 'dgram';
 import net from 'net';
+import { nothingPublished } from './update-feed.js';
 
 const require = createRequire(import.meta.url);
 const { autoUpdater } = require('electron-updater');
@@ -209,6 +210,7 @@ function launchMain(config) {
   });
   autoUpdater.on('error', (err) => {
     installWhenDownloaded = false;
+    if (!updateAvailable && nothingPublished(err)) return sendStatus('none-published');
     sendStatus('error', { message: err.message });
   });
 
@@ -221,6 +223,7 @@ function launchMain(config) {
       const result = await autoUpdater.checkForUpdates();
       return { ok: true, checked: !!result, version: result?.updateInfo?.version || null };
     } catch (err) {
+      if (!updateAvailable && nothingPublished(err)) return { ok: true, checked: true, version: null, nonePublished: true };
       return { ok: false, error: err?.message || String(err) };
     }
   });
@@ -251,7 +254,7 @@ function launchMain(config) {
 
   // Check for updates silently 10 seconds after launch (only in production)
   if (app.isPackaged) {
-    setTimeout(() => autoUpdater.checkForUpdates(), 10000);
+    setTimeout(() => { autoUpdater.checkForUpdates().catch(() => { /* reported by the 'error' event */ }); }, 10000);
   }
   // === END AUTO-UPDATER ===
 

@@ -58,6 +58,9 @@ export interface PublicListing {
   base_orderable: boolean;
 }
 
+/** Buy `buy_qty` of one unit of a listing, get `free_qty` more of it free ("base" or a unit id). */
+export interface PublicPromotion { listing_id: string; unit: string; buy_qty: number; free_qty: number }
+
 export interface ListingQuery { category?: string | null; search?: string | null; limit: number; offset: number }
 export interface ListingPage { rows: PublicListing[]; total: number }
 
@@ -66,6 +69,8 @@ export interface DataSource {
   getStore(address: string, preview?: string | null): Promise<PublicStore | null>;
   listListings(address: string, q: ListingQuery, preview?: string | null): Promise<ListingPage>;
   getListing(address: string, listingId: string, preview?: string | null): Promise<PublicListing | null>;
+  /** Running promotions of the store. Missing before cloud migration 2026-12-30c: the store then shows none. */
+  promotions?(address: string, preview?: string | null): Promise<PublicPromotion[]>;
 }
 
 /** The cloud could not be reached or answered with an error (the page shows "temporarily unavailable"). */
@@ -144,6 +149,12 @@ export class SupabaseRpcSource implements DataSource {
   async getListing(address: string, listingId: string, preview?: string | null) {
     const rows = await this.rpc('store_public_listing', { p_slug: address, p_listing: listingId, p_preview: preview || null });
     return rows[0] ? normalizeListing(rows[0]) : null;
+  }
+
+  async promotions(address: string, preview?: string | null) {
+    const rows = await this.rpc('store_public_promotions', { p_slug: address, p_preview: preview || null });
+    return rows.map((r: any) => ({ listing_id: String(r.listing_id), unit: String(r.unit), buy_qty: Number(r.buy_qty) || 0, free_qty: Number(r.free_qty) || 0 }))
+      .filter((r) => r.buy_qty > 0 && r.free_qty > 0);
   }
 }
 

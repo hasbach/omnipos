@@ -29,7 +29,7 @@ export default function PaymentModal() {
     stakeholders, selectedStakeholder, selectedStakeholderObj, isWalkIn, creditLimit, availableCredit,
     availableStoreCredit,
     historyDate, setHistoryDate, loadingHistory, selectedHistoryTransaction, setSelectedHistoryTransaction,
-    showRefundModal, setShowRefundModal, refundQuantities, setRefundQuantities,
+    showRefundModal, setShowRefundModal, refundQuantities, setRefundQuantities, setRefundQty,
     refundMethod, setRefundMethod,
     tenant, showUpdateModal, setShowUpdateModal, updateVersion, isUpdating, updateStatus, updateProgress, users, currentUser,
     handleInstallUpdate, scheduleForm, setScheduleForm, handleScheduleUpdate,
@@ -439,7 +439,9 @@ export default function PaymentModal() {
                     <h4 className="font-semibold text-text truncate">
                       {line.product_name || 'Product'}
                       {unitLabel && <span className="ms-2 text-xs font-bold text-primary">{unitLabel}</span>}
+                      {line.promo_buy ? <span className="ms-2 text-xs font-bold text-success">{t('promo_free_goods', 'Free')} · {t('promo_line', 'Buy {buy}, get {free} free', { buy: line.promo_buy, free: line.promo_free })}</span> : null}
                     </h4>
+                    {!!line.promo_buy && qty > 0 && <p className="text-xs text-accent">{t('promo_refund_hint', 'No longer earned by what the customer keeps. Set 0 to let them keep it.')}</p>}
                     <p className="text-xs text-text-3 font-mono">
                       {t('pos_purchased', 'Purchased: {qty} @ {price}', { qty: line.sold_qty, price: `$${Number(line.unit_price).toFixed(2)}` })}
                       {line.refunded_qty > 0 && ` · ${t('pos_refund_already', 'already returned {qty}', { qty: line.refunded_qty })}`}
@@ -447,11 +449,11 @@ export default function PaymentModal() {
                   </div>
                   <div className="flex items-center gap-3">
                     <div className="flex items-center border border-border rounded-xl overflow-hidden bg-surface">
-                      <button disabled={line.remaining_qty <= 0} onClick={() => setRefundQuantities((prev: any) => ({ ...prev, [line.item_id]: Math.max(0, (prev[line.item_id] || 0) - 1) }))} className="h-9 w-9 flex items-center justify-center hover:bg-primary hover:text-on-primary transition-colors cursor-pointer text-text disabled:opacity-30">
+                      <button disabled={line.remaining_qty <= 0} onClick={() => setRefundQty(line.item_id, Math.max(0, qty - 1))} className="h-9 w-9 flex items-center justify-center hover:bg-primary hover:text-on-primary transition-colors cursor-pointer text-text disabled:opacity-30">
                         <Minus size={14} />
                       </button>
                       <span className="w-10 text-center font-mono font-bold num text-text">{qty}</span>
-                      <button disabled={line.remaining_qty <= 0} onClick={() => setRefundQuantities((prev: any) => ({ ...prev, [line.item_id]: Math.min(line.remaining_qty, (prev[line.item_id] || 0) + 1) }))} className="h-9 w-9 flex items-center justify-center hover:bg-primary hover:text-on-primary transition-colors cursor-pointer text-text disabled:opacity-30">
+                      <button disabled={line.remaining_qty <= 0} onClick={() => setRefundQty(line.item_id, Math.min(line.remaining_qty, qty + 1))} className="h-9 w-9 flex items-center justify-center hover:bg-primary hover:text-on-primary transition-colors cursor-pointer text-text disabled:opacity-30">
                         <Plus size={14} />
                       </button>
                     </div>

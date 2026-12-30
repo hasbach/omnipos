@@ -7,7 +7,8 @@ import { reserveSharedId } from './invoiceEdit.js';
 import { stockReset } from './b2bStock.js';
 
 type Allocation = {local:string;status:string;amount:number;method:string;decided:string};
-type Line = {offer:string;qty:number;factor:number;price:number;unit:string};
+type Gift = {offer:string;qty:number;factor:number;unit:string};
+type Line = {offer:string;qty:number;factor:number;price:number;unit:string;free?:Gift[]};
 type Bill = {revision:number;receipt:string;shipment:string;order:string;invoice:string;party:string|null;amount:number;remaining:number;
   issued:string;due:string;lines:Line[];payments:Allocation[]};
 type Statement = {selling:boolean;invoices:Bill[];error?:string};
@@ -52,14 +53,25 @@ function record(tenant:number,user:number|null,selling:boolean,bill:Bill,job:Job
     const item = db.prepare(`insert into transaction_items
       (transaction_id,product_id,quantity,unit_price,unit_cost,uom_name,uom_factor,uom_qty) values (?,?,?,?,?,?,?,?)`);
     let total = 0;
+    // My pieces in one of their units: 1 box ordered, 24 pieces in my stock (jobs before 1.18 kept the factor only).
+    const piecesOf = (match:any,x:{offer:string;factor:number}) => match.parts?.find((p:any)=>p.offer===x.offer)?.pieces ?? x.factor;
     for (const x of bill.lines) {
       const match = moves.find((m:any)=>m.offers?.includes(x.offer));
       if (!match || !(x.qty>0 && x.price>0 && x.factor>0)) fail('mapping');
       const product = db.prepare('select id from products where tenant_id=? and global_id=?').get(tenant,match.product) as any;
       if (!product) fail('mapping');
-      const price = x.price/x.factor;
+      const pieces = piecesOf(match,x);
+      const price = x.price/pieces;
       total += Math.round(x.price*x.qty*10000);
-      item.run(tx.id,product.id,Math.round(x.qty*x.factor*1e6)/1e6,price,selling?match.cost:price,x.unit,x.factor,x.qty);
+      item.run(tx.id,product.id,Math.round(x.qty*pieces*1e6)/1e6,price,selling?match.cost:price,x.unit,pieces,x.qty);
+    }
+    // Free goods of a promotion: on the invoice with price 0, so quantities, profit and returns are right.
+    for (const x of bill.lines.flatMap(l=>l.free ?? [])) {
+      const match = moves.find((m:any)=>m.offers?.includes(x.offer));
+      const product = match && db.prepare('select id from products where tenant_id=? and global_id=?').get(tenant,match.product) as any;
+      if (!product || !(x.qty>0)) fail('mapping');
+      const pieces = piecesOf(match,x);
+      item.run(tx.id,product.id,Math.round(x.qty*pieces*1e6)/1e6,0,selling?match.cost:0,x.unit,pieces,x.qty);
     }
     if (!Number.isSafeInteger(total) || total!==Math.round(bill.amount*10000)) fail('invalid');
   }

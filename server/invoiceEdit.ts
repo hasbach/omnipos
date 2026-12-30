@@ -13,6 +13,7 @@ import { applyPurchaseCost, reversePurchaseCost } from "./costing.js";
 import { ValidationError } from "./errors.js";
 import { effectiveLocalRate, isLocalCode } from "./localCurrency.js";
 import { isValidPaymentMethod, isRealMoney } from "./paymentMethods.js";
+import { registerGifts } from "./promotions.js";
 
 // Same guard as tenantStakeholderId in server/routes.ts (kept local to avoid a circular import
 // between routes.ts and this module) — resolves to a stakeholder that actually belongs to this
@@ -74,6 +75,8 @@ interface EditItemInput {
   quantity: number;
   unit_price?: number;
   discount?: { type?: 'percentage' | 'fixed' | null; value?: number | null } | null;
+  /** A free line of a promotion: always price 0, and no more than the paid lines earn. */
+  promo?: boolean;
 }
 
 interface EditPaymentInput {
@@ -187,6 +190,13 @@ export async function editTransaction(tenantId: number, id: number, body: EditTr
     oldByProduct[oi.product_id] = oi;
     oldByLine[`${oi.product_id}:${oi.uom_id ?? 'base'}`] ??= oi;
   }
+  // A free line keeps the promotion this invoice was made with; one added now needs a running promotion.
+  const gifts = tx.type !== 'sale' ? new Map() : registerGifts(tenantId,
+    items.map((i) => ({ product: Number(i.product_id), uom: i.uom_id ?? null, quantity: i.quantity, promo: i.promo === true })),
+    (item) => {
+      const old = oldItems.find((oi) => oi.promo_buy > 0 && oi.product_id === item.product && (oi.uom_id ?? null) === (item.uom ?? null));
+      return old ? { buy: old.promo_buy, free: old.promo_free } : null;
+    });
 
   // A sale can't drop a product's quantity below however much of it has already been refunded,
   // and can't remove a product entirely if any of it was refunded.
@@ -339,13 +349,14 @@ export async function editTransaction(tenantId: number, id: number, body: EditTr
     const pieces = item.quantity * factor;
 
     // `perUnit` is the price of ONE unit of the line's UoM (one piece for base lines).
-    let perUnit = item.unit_price;
+    const gift = gifts.get(idx);
+    let perUnit = gift ? 0 : item.unit_price;
     if (perUnit === undefined || perUnit === null) {
       if (tx.type === 'sale') perUnit = uom ? uomUnitPrice(product, uom, priceLevel) : saleLineUnitPrice(product, priceLevel, item.quantity, loadUnitsForProduct(tenantId, product.id));
       else throw new ValidationError(`Unit price is required for product ${item.product_id}.`);
     }
-    const discountType = item.discount?.type ?? null;
-    const discountValue = item.discount?.value ?? null;
+    const discountType = gift ? null : item.discount?.type ?? null;
+    const discountValue = gift ? null : item.discount?.value ?? null;
     const total = lineTotal(perUnit as number, item.quantity, { type: discountType, value: discountValue });
     lineTotals.push(total);
     const unitPrice = (perUnit as number) / factor; // stored per base piece
@@ -375,6 +386,7 @@ export async function editTransaction(tenantId: number, id: number, body: EditTr
         uomId: null, uomName: null, uomFactor: null, uomQty: null,
         bundleId: r.bundleId as number | null, bundleName: r.bundleName as string | null,
         bundleQty: r.bundleQty as number | null, bundleLine: r.bundleLine as number | null,
+        promoBuy: null as number | null, promoFree: null as number | null,
       }));
     }
 
@@ -391,7 +403,7 @@ export async function editTransaction(tenantId: number, id: number, body: EditTr
       // Compared with the cost the line was SOLD at (its unit_cost snapshot), so a later cost increase
       // doesn't make an old invoice uneditable; a newly-added line uses the current cost.
       const refCost = oldLine ? (oldLine.unit_cost ?? 0) : (product.cost ?? 0);
-      if (settings.allow_below_cost === '0' && refCost > 0 && pieces > 0 && total / pieces < refCost - 1e-9) {
+      if (!gift && settings.allow_below_cost === '0' && refCost > 0 && pieces > 0 && total / pieces < refCost - 1e-9) {
         throw new ValidationError(
           `Price for product ${item.product_id} is below its cost of ${refCost * factor}.`,
           400,
@@ -405,7 +417,7 @@ export async function editTransaction(tenantId: number, id: number, body: EditTr
     return [{
       ...item, unitPrice, discountType, discountValue, unitCost, product, pieces,
       uomId: uom ? uom.id : null, uomName: uom ? uom.name : null, uomFactor: uom ? uom.factor : null, uomQty: uom ? item.quantity : null,
-      ...noBundle,
+      ...noBundle, promoBuy: gift?.buy ?? null, promoFree: gift?.free ?? null,
     }];
   });
 
@@ -476,11 +488,11 @@ export async function editTransaction(tenantId: number, id: number, body: EditTr
     // Both tables use a plain INTEGER PRIMARY KEY (not AUTOINCREMENT for the archived twin, since
     // settlement inserts explicit ids carried over from the live table) — omitting the id column
     // lets SQLite assign the next rowid itself, exactly like AUTOINCREMENT would.
-    const insertItem = db.prepare(`INSERT INTO ${itemsTable} (id, transaction_id, product_id, quantity, unit_price, discount_type, discount_value, tax_type, tax_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, bundle_id, bundle_name, bundle_qty, bundle_line) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insertItem = db.prepare(`INSERT INTO ${itemsTable} (id, transaction_id, product_id, quantity, unit_price, discount_type, discount_value, tax_type, tax_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, bundle_id, bundle_name, bundle_qty, bundle_line, promo_buy, promo_free) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const newItemIds: number[] = [];
     for (const item of processedItems) {
       const rowId = archived ? reserveSharedId('transaction_items', 'archived_transaction_items') : null;
-      const info = insertItem.run(rowId, id, item.product_id, item.pieces, item.unitPrice, item.discountType, item.discountValue, null, null, item.unitCost, item.uomId, item.uomName, item.uomFactor, item.uomQty, item.bundleId, item.bundleName, item.bundleQty, item.bundleLine);
+      const info = insertItem.run(rowId, id, item.product_id, item.pieces, item.unitPrice, item.discountType, item.discountValue, null, null, item.unitCost, item.uomId, item.uomName, item.uomFactor, item.uomQty, item.bundleId, item.bundleName, item.bundleQty, item.bundleLine, item.promoBuy, item.promoFree);
       newItemIds.push(Number(rowId ?? info.lastInsertRowid));
     }
     // Lines were just replaced with new ids: re-point refunds that reference the old sale lines
@@ -489,7 +501,9 @@ export async function editTransaction(tenantId: number, id: number, body: EditTr
     if (tx.type === 'sale') {
       const claimed = new Set<number>();
       for (const old of oldItems) {
-        const j = processedItems.findIndex((it, k) => !claimed.has(k) && it.product_id === old.product_id && (it.uomId ?? null) === (old.uom_id ?? null));
+        const same = (it: any, k: number) => !claimed.has(k) && it.product_id === old.product_id && (it.uomId ?? null) === (old.uom_id ?? null);
+        const alike = processedItems.findIndex((it, k) => same(it, k) && !it.promoBuy === !old.promo_buy); // free stays with free
+        const j = alike >= 0 ? alike : processedItems.findIndex(same);
         if (j < 0) continue;
         claimed.add(j);
         for (const [rItems, rTx] of [['transaction_items', 'transactions'], ['archived_transaction_items', 'archived_transactions']]) {

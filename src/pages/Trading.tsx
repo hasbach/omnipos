@@ -1,7 +1,7 @@
 import React,{useEffect,useState} from 'react';
 import {Link,useParams,useSearchParams} from 'react-router-dom';
-import {ArrowDownToLine, ArrowUpFromLine, BookOpen, Boxes, ChevronRight, Clock3, FileClock, Handshake,
-  Inbox, LayoutDashboard, PackageCheck, RefreshCw, ReceiptText, ShoppingCart, Wallet} from 'lucide-react';
+import {ArrowDownToLine, ArrowUpFromLine, BookOpen, Boxes, ChevronRight, Clock3, FileClock, Gift, Handshake,
+  Inbox, LayoutDashboard, Package, PackageCheck, RefreshCw, ReceiptText, ShoppingCart, Wallet} from 'lucide-react';
 import {Badge,Button,Input,Select} from '../components/ui';
 import {useI18n} from '../intl/index';
 import {useTrading} from '../hooks/useTrading';
@@ -12,6 +12,8 @@ import {alertKeys,queueOrders,type Queue,type OrderEntry} from '../lib/trading';
 import {BusinessConnections,type Connection} from './settings/BusinessConnections';
 import {BusinessAccount} from './settings/BusinessAccount';
 import {PrivateCatalog} from './settings/PrivateCatalog';
+import {Promotions} from './trade/Promotions';
+import {SellingUnits} from './trade/SellingUnits';
 import {TradeOrders,type Detail,type Page} from './settings/TradeOrders';
 
 const root='/dashboard/trading';
@@ -19,11 +21,11 @@ const path=(tab:string,id?:string,fields:Record<string,string>={})=>
   root+'/'+tab+(id?'?'+new URLSearchParams({partner:id,...fields}):'');
 const icons={dashboard:LayoutDashboard,catalogs:BookOpen,drafts:ShoppingCart,purchases:ReceiptText,sales:ReceiptText,
   shipments:ArrowDownToLine,incoming:Inbox,confirmed:PackageCheck,dispatch:ArrowUpFromLine,backorders:Boxes,
-  accounts:Wallet,overdue:FileClock,payments:Clock3,connections:Handshake};
+  accounts:Wallet,overdue:FileClock,payments:Clock3,connections:Handshake,promotions:Gift,units:Package};
 type Tab=keyof typeof icons;
 const groups:{title:string;tabs:Tab[]}[]=[
   {title:'trading_suppliers',tabs:['catalogs','drafts','purchases','shipments']},
-  {title:'trading_buyers',tabs:['incoming','confirmed','dispatch','backorders','sales']},
+  {title:'trading_buyers',tabs:['incoming','confirmed','dispatch','backorders','sales','promotions','units']},
   {title:'trading_accounts',tabs:['accounts','overdue','payments']},
   {title:'trading_network',tabs:['connections']},
 ];
@@ -100,7 +102,7 @@ export default function Trading() {
         </nav>
         <section className="grid min-w-0 gap-3">
           <h2 className="text-lg font-semibold">{t('trading_'+tab)}</h2>
-          {directory && <Work key={tab+'?'+params.toString()} tab={tab} params={params}/>}
+          {(directory || tab==='promotions') && <Work key={tab+'?'+params.toString()} tab={tab} params={params}/>}
           {!directory && loading && <p role="status">{t('trading_loading')}</p>}
         </section>
       </div>
@@ -144,8 +146,10 @@ function Work({tab,params}:{tab:Tab;params:URLSearchParams}) {
     }).catch(()=>{if(live) setFailed(true);});
     return ()=>{live=false;};
   },[tab,id,at]);
+  if(tab==='promotions') return <Promotions/>; // register promotions work without the internet too
   if(!directory) return null;
   if(tab==='connections') return <Connections/>;
+  if(tab==='units') return <SellingUnits/>;
   const rows=directory.connections.filter(r=>r.state==='active'||r.state==='closed');
   const row=rows.find(r=>r.id===id);
   const accounts=tab==='accounts'||tab==='payments'||tab==='overdue';

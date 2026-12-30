@@ -1,7 +1,7 @@
 {
   "name": "omnipos-terminal",
   "private": true,
-  "version": "1.17.0",
+  "version": "1.18.0",
   "description": "OmniPOS Terminal Application",
   "author": "OmniPOS",
   "type": "module",
@@ -31,7 +31,7 @@
       {
         "provider": "github",
         "owner": "hasbach",
-        "repo": "omnipos",
+        "repo": "omnipos-releases",
         "releaseType": "release"
       }
     ],
@@ -68,6 +68,8 @@
     "@google/genai": "^1.29.0",
     "@napi-rs/canvas": "^1.0.9",
     "@supabase/supabase-js": "^2.105.1",
+    "@zxing/browser": "^0.2.1",
+    "@zxing/library": "^0.23.0",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^12.4.1",
     "better-sqlite3-session-store": "^0.1.0",

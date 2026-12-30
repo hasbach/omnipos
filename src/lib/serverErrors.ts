@@ -163,6 +163,8 @@ export function translateServerError(err: unknown, t: Translate): string {
       return interpolate(t('err_insufficient_stock', 'Only {n} pcs in stock.'), {
         n: String(Math.max(0, Math.floor((e.available ?? 0) * 1000) / 1000)),
       });
+    case 'PROMO_CHANGED':
+      return t('err_promo_changed', 'The promotion of a free item changed. Check the sale and press again.');
     case 'PRODUCT_DISABLED':
       return t('err_product_disabled', 'This product is disabled.');
     case 'RESET_SCOPE_INVALID':

@@ -66,6 +66,7 @@ export default function ProductManagement() {
   const [category, setCategory] = useState('');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [onlyNew, setOnlyNew] = useState(false); // items added by supplier orders, not checked yet
   const [showTiers, setShowTiers] = useState(true);
   // Multiple price levels can be turned off entirely (Settings → Sales & Pricing); when off the
   // wholesale/super-wholesale columns are hidden regardless of the "Show price levels" toggle.
@@ -127,6 +128,7 @@ export default function ProductManagement() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
+      if (onlyNew && !p.needs_review) return false;
       if (q && !p.name.toLowerCase().includes(q) && !(p.barcode || '').includes(search) && !p.barcodes?.some((b) => b.includes(search)) && !p.units?.some((u) => (u.barcode || '').includes(search))) {
         return false;
       }
@@ -138,7 +140,9 @@ export default function ProductManagement() {
       if (stockFilter === 'out' && !(p.track_inventory !== 0 && p.stock <= 0)) return false;
       return true;
     });
-  }, [products, search, category, stockFilter, statusFilter]);
+  }, [products, search, category, stockFilter, statusFilter, onlyNew]);
+  const newItems = useMemo(() => products.filter((p) => p.needs_review).length, [products]);
+  useEffect(() => { if (!newItems) setOnlyNew(false); }, [newItems]);
 
   const totalValueAtCost = useMemo(
     () => filtered.reduce((sum, p) => sum + (p.track_inventory !== 0 ? (p.stock || 0) * (p.cost || 0) : 0), 0),
@@ -476,6 +480,12 @@ export default function ProductManagement() {
       />
 
       <LbpPriceReview />
+      {newItems > 0 && canEdit && (
+        <div role="status" className="mb-3 flex flex-wrap items-center gap-3 rounded-[var(--radius-card)] border border-info/30 bg-info-soft px-4 py-3 text-sm text-info">
+          <span className="me-auto">{t('prod_new_items').replace('{n}', String(newItems))}</span>
+          <Button size="sm" variant="secondary" onClick={() => setOnlyNew((v) => !v)}>{t(onlyNew ? 'prod_new_all' : 'prod_new_show')}</Button>
+        </div>
+      )}
       <Toolbar
         className="mb-3"
         actions={

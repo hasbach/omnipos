@@ -1,12 +1,13 @@
 // In-memory demo store for tests and `dev-server.ts --source=fixture`. Behaves like the cloud public catalog:
 // gates (open, retail/hybrid, commerce on, licensed), hide-out-of-stock, exact stock only when enabled,
 // category order, plain-text search by title or barcode, paging, preview tokens.
-import type { DataSource, ListingPage, ListingQuery, PublicListing, PublicStore, StockState } from './data.js';
+import type { DataSource, ListingPage, ListingQuery, PublicListing, PublicPromotion, PublicStore, StockState } from './data.js';
 
 export interface FixtureStore {
   store: Omit<PublicStore, 'categories' | 'is_preview'> & { status: 'draft' | 'active' | 'paused'; commerce_on: boolean; licensed: boolean };
   listings: (PublicListing & { barcode: string | null; published: boolean; sort_order: number })[];
   previewTokens: string[];
+  promotions?: PublicPromotion[];
 }
 
 const CATS: [string, string, number, StockState][] = [
@@ -19,6 +20,8 @@ const CATS: [string, string, number, StockState][] = [
 export interface FixtureOptions {
   /** 003: a store that takes WhatsApp orders, with listings covering the ordering cases (see below). */
   ordering?: boolean | 'online';
+  /** 1.18: the first listing has promotions (buy 10 pieces get 1, buy 3 packs get 1). */
+  promotions?: boolean;
 }
 
 export function demoFixture(count = 60, opts: FixtureOptions = {}): FixtureStore {
@@ -60,6 +63,7 @@ export function demoFixture(count = 60, opts: FixtureOptions = {}): FixtureStore
       min_order_usd: opts.ordering ? 10 : null,
     },
     listings,
+    promotions: opts.promotions && listings[0] ? [{ listing_id: listings[0].listing_id, unit: 'base', buy_qty: 10, free_qty: 1 }, ...listings[0].units.map((u) => ({ listing_id: listings[0].listing_id, unit: u.unit_id, buy_qty: 3, free_qty: 1 }))] : [],
     previewTokens: [],
   };
 }
@@ -115,6 +119,10 @@ export class FixtureSource implements DataSource {
     const l = this.visible().find((x) => x.listing_id === listingId);
     return l ? this.strip(l) : null;
   }
+
+  async promotions(address: string, preview?: string | null): Promise<PublicPromotion[]> {
+    return this.gate(address, preview) ? this.fx.promotions || [] : [];
+  }
 }
 
 import { createHash } from 'node:crypto';
@@ -147,7 +155,7 @@ export class FixtureOrderGateway implements OrderGateway {
       if (!code && (!Number.isFinite(qty) || qty <= 0 || qty > 999 || (line.unit === 'base' && isMeasuredUnit(l!.unit) ? Math.abs(qty * 1000 - Math.round(qty * 1000)) > 1e-6 : !Number.isInteger(qty)))) code = 'invalid_quantity';
       if (code) { problems.push({ line: i + 1, code }); rows.push({ line: i + 1, ok: false, problem: code, listing: line.listing, unit: line.unit, qty, product_name: l?.title || '', unit_name: u?.name || '', unit_price_usd: u?.price ?? null, unit_price_local: null, line_total_usd: null, line_total_local: null }); continue; }
       const local = u!.price_lbp && u!.price_lbp > 0 ? u!.price_lbp : Math.round(u!.price * (store.local_rate || 0));
-      rows.push({ line: i + 1, ok: true, problem: null, unit_factor: u!.factor, listing: line.listing, unit: line.unit, qty, price: u!.price, product_name: l!.title, unit_name: u!.name, ordered_qty: qty, confirmed_qty: null, unit_price_usd: u!.price, unit_price_local: local, line_total_usd: Math.round(u!.price * qty * 100) / 100, line_total_local: Math.round(local * qty) });
+      rows.push({ line: i + 1, ok: true, problem: null, unit_factor: u!.factor, free_qty: await this.free(slug, line), listing: line.listing, unit: line.unit, qty, price: u!.price, product_name: l!.title, unit_name: u!.name, ordered_qty: qty, confirmed_qty: null, unit_price_usd: u!.price, unit_price_local: local, line_total_usd: Math.round(u!.price * qty * 100) / 100, line_total_local: Math.round(local * qty) });
       quantities.set(line.listing, (quantities.get(line.listing) || 0) + qty * u!.factor);
       if (line.price !== undefined && line.price !== u!.price) problems.push({ line: i + 1, code: 'price_changed' });
     }
@@ -155,6 +163,10 @@ export class FixtureOrderGateway implements OrderGateway {
     const total_usd = Math.round(rows.reduce((n, l) => n + l.line_total_usd, 0) * 100) / 100;
     if (store.min_order_usd && total_usd < store.min_order_usd) problems.push({ code: 'below_store_minimum', min: store.min_order_usd });
     return { ok: true, code: 'ok', quote: { lines: rows, total_usd, total_local: rows.reduce((n, l) => n + l.line_total_local, 0), local: { code: store.local_currency_code, rate: store.local_rate }, problems } };
+  }
+  private async free(slug: string, line: OrderLine): Promise<number | null> {
+    const p = (await this.source.promotions(slug)).find((x) => x.listing_id === line.listing && x.unit === line.unit);
+    return (p && Math.floor(line.qty / p.buy_qty) * p.free_qty) || null;
   }
   async submit(slug: string, p: OrderSubmitPayload): Promise<OrderResult> {
     this.check(); this.expire();
@@ -180,7 +192,7 @@ export class FixtureOrderGateway implements OrderGateway {
     const result = await this.quote(slug, p.lines); const q = result.quote;
     if (q.problems.length || q.total_usd !== p.expected_total_usd || q.lines.some((l: any, i: number) => l.price !== p.lines[i]?.price)) return { ok: false, code: 'changed', quote: q };
     const at = this.now();
-    const order = { number: `W-${1001 + this.orders.filter(o => o.slug === slug).length}`, state: 'submitted', first_name: c.name.trim().split(/\s+/)[0], fulfilment: c.fulfilment, address: c.fulfilment === 'delivery' ? c.address : null, submitted_at: new Date(at).toISOString(), lines: q.lines.map((l: any) => ({ product_name: l.product_name, unit_name: l.unit_name, ordered_qty: l.qty, confirmed_qty: null, shortfall_reason: null, unit_price_usd: l.unit_price_usd, unit_price_local: l.unit_price_local, line_total_usd: l.line_total_usd, line_total_local: l.line_total_local })), total_usd: q.total_usd, total_local: q.total_local, confirmed_total_usd: null, confirmed_total_local: null, confirmed_at: null, ready_at: null, closed_at: null, reason: null, cancelled_by: null, local_currency: store.local_currency_code, store: { slug, name: store.name, contact_whatsapp: store.contact_whatsapp, contact_phone: store.contact_phone, contact_email: store.contact_email } };
+    const order = { number: `W-${1001 + this.orders.filter(o => o.slug === slug).length}`, state: 'submitted', first_name: c.name.trim().split(/\s+/)[0], fulfilment: c.fulfilment, address: c.fulfilment === 'delivery' ? c.address : null, submitted_at: new Date(at).toISOString(), lines: q.lines.map((l: any) => ({ product_name: l.product_name, unit_name: l.unit_name, ordered_qty: l.qty, free_qty: l.free_qty, confirmed_qty: null, shortfall_reason: null, unit_price_usd: l.unit_price_usd, unit_price_local: l.unit_price_local, line_total_usd: l.line_total_usd, line_total_local: l.line_total_local })), total_usd: q.total_usd, total_local: q.total_local, confirmed_total_usd: null, confirmed_total_local: null, confirmed_at: null, ready_at: null, closed_at: null, reason: null, cancelled_by: null, local_currency: store.local_currency_code, store: { slug, name: store.name, contact_whatsapp: store.contact_whatsapp, contact_phone: store.contact_phone, contact_email: store.contact_email } };
     this.orders.push({ slug, attempt: p.attempt, hash: hashKey(p.status_key), phone, network: p.network || '', at, expires: at + 86400000, order });
     if (this.dropNextResponse) { this.dropNextResponse = false; throw new UpstreamError('fixture dropped response'); }
     return { ok: true, code: 'created', number: order.number, order };

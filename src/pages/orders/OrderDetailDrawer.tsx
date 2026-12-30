@@ -1,3 +1,4 @@
+import { promoFree } from '../../lib/unitKinds';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Drawer, Modal, Badge, Button, Field, NumberInput, Select, Textarea, DataTable, SkeletonTable,
@@ -149,6 +150,7 @@ export default function OrderDetailDrawer({ orderId, open, onClose, onChanged }:
         <div>
           {l.product_name}
           <div className="text-xs text-text-3">{l.unit_name} × {l.unit_factor}</div>
+          {!!l.free_qty && <div className="text-xs font-semibold text-success">{t('promo_plus_free').replace('{n}', String(l.free_qty))}</div>}
         </div>
       ),
     },
@@ -320,6 +322,7 @@ export default function OrderDetailDrawer({ orderId, open, onClose, onChanged }:
                 {t('orders_ordered')}: {l.ordered_qty} · {t('orders_stock')}:{' '}
                 {l.local_product ? l.local_product.stock + ' ' + l.local_product.unit : t('orders_unmatched')}
               </div>
+              {!!l.promo_buy && <div className="text-xs font-semibold text-success">{t('promo_plus_free').replace('{n}', String(promoFree(lines[i]?.confirmed_qty ?? 0, { buy: l.promo_buy, free: l.promo_free || 0 })))}</div>}
               <Field label={t('orders_confirmed_qty')} error={errors['lines[' + i + ']']}>
                 <NumberInput
                   value={lines[i]?.confirmed_qty ?? 0}

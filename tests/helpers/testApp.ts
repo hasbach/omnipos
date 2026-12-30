@@ -25,7 +25,9 @@ export interface TestApp {
 }
 
 export async function createTestApp(options: { broadcast?: (data: any, tenantId: number) => void } = {}): Promise<TestApp> {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omnipos-test-"));
+  // OMNIPOS_TEST_DIR: open an existing register folder (upgrade checks) and leave it there.
+  const kept = process.env.OMNIPOS_TEST_DIR;
+  const tmpDir = kept || fs.mkdtempSync(path.join(os.tmpdir(), "omnipos-test-"));
   const prevCwd = process.cwd();
   process.chdir(tmpDir);
 
@@ -90,7 +92,7 @@ export async function createTestApp(options: { broadcast?: (data: any, tenantId:
   const close = async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     try { db.close(); } catch {}
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { if (!kept) fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   };
 
   return { baseUrl, db, close, api };

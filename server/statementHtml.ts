@@ -32,6 +32,7 @@ th { border-bottom: 1px solid #000; font-weight: 600; }
 .order-head { display: flex; justify-content: space-between; font-weight: 600; gap: 8px; }
 .badge { border: 1px solid #000; border-radius: 3px; padding: 0 4px; font-size: 10px; font-weight: 600; }
 .sums { margin-top: 4px; margin-inline-start: auto; width: 55%; } .receipt .sums { width: 100%; }
+.period { margin-top: 10px; font-size: 13px; } .receipt .period { font-size: 12px; margin-top: 6px; }
 .total { border-top: 2px solid #000; margin-top: 10px; padding-top: 6px; font-size: 15px; font-weight: 700; }
 .receipt .total { font-size: 13px; }
 tr.items td { font-size: 10.5px; color: #333; padding-top: 0; }
@@ -130,6 +131,13 @@ export function renderStatementHtml(doc: StatementDocument, format: 'a4' | 'rece
         <tr><td colspan="3"><b>${esc(L.totalDebit)} / ${esc(L.totalCredit)}</b></td><td class="end"><b>${num(usd(a.total_debit))}</b></td><td class="end"><b>${num(usd(a.total_credit))}</b></td><td></td></tr>
       </table>`);
     }
+    // What this period alone added to or took off the balance: the two totals, then closing - opening.
+    const diffLocal = Math.abs(a.difference) >= 0.005 ? local(Math.abs(a.difference)) : null;
+    out.push(`<div class="period">
+      ${receipt ? `<div class="line"><span>${esc(L.totalDebit)}</span>${num(usd(a.total_debit))}</div>
+      <div class="line"><span>${esc(L.totalCredit)}</span>${num(usd(a.total_credit))}</div>` : ''}
+      <div class="line"><b>${esc(L.periodDifference)}</b><b>${num(balanceText(a.difference, doc.party.type, L))}</b></div>
+      ${diffLocal ? `<div class="line muted"><span></span>${num(`≈ ${diffLocal}`)}</div>` : ''}</div>`);
     const lc = local(Math.abs(a.closing));
     out.push(`<div class="total"><div class="line"><span>${esc(L.closingBalance)}</span>${num(balanceText(a.closing, doc.party.type, L))}</div>
       ${lc && Math.abs(a.closing) >= 0.005 ? `<div class="line"><span></span>${num(`≈ ${lc}`)}</div>` : ''}</div>`);

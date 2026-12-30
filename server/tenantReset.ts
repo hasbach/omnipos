@@ -86,7 +86,7 @@ function hasSyncedData(tenantId: number, scopes: ResetScope[]): boolean {
   if (scopes.includes("products")) {
     add("SELECT 1 FROM products WHERE tenant_id = ? AND last_synced_at IS NOT NULL", tenantId);
     add("SELECT 1 FROM product_units WHERE tenant_id = ? AND last_synced_at IS NOT NULL", tenantId);
-    add("SELECT 1 FROM product_bundle_items WHERE tenant_id = ? AND last_synced_at IS NOT NULL", tenantId);
+    for (const t of ["product_bundle_items", "product_promotions", "b2b_product_links"]) add(`SELECT 1 FROM ${t} WHERE tenant_id = ? AND last_synced_at IS NOT NULL`, tenantId);
     add("SELECT 1 FROM store_listings WHERE tenant_id = ? AND last_synced_at IS NOT NULL", tenantId);
     add("SELECT 1 FROM product_barcodes WHERE last_synced_at IS NOT NULL AND product_id IN (SELECT id FROM products WHERE tenant_id = ?)", tenantId);
   }
@@ -157,8 +157,10 @@ async function purgeCloudScopes(
     if (le && !isMissingTable(le)) throw le;
     const { error: ue } = await client.from("product_units").delete().eq("tenant_id", tg);
     if (ue && !isMissingTable(ue)) throw ue;
-    const { error: be } = await client.from("product_bundle_items").delete().eq("tenant_id", tg);
-    if (be && !isMissingTable(be)) throw be;
+    for (const t of ["product_bundle_items", "product_promotions", "b2b_product_links"]) {
+      const { error } = await client.from(t).delete().eq("tenant_id", tg);
+      if (error && !isMissingTable(error)) throw error;
+    }
     for (const ids of chunk(productIds, 100)) {
       const { error } = await client.from("product_barcodes").delete().in("product_id", ids);
       if (error) throw error;
@@ -224,7 +226,7 @@ function localDelete(t: number, scopes: ResetScope[], walkInId: number | null) {
     }
     db.prepare("DELETE FROM product_barcodes WHERE product_id IN (SELECT id FROM products WHERE tenant_id = ?)").run(t);
     db.prepare("DELETE FROM product_units WHERE tenant_id = ?").run(t);
-    db.prepare("DELETE FROM product_bundle_items WHERE tenant_id = ?").run(t);
+    for (const table of ["product_bundle_items", "product_promotions", "b2b_product_links"]) db.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(t);
     db.prepare("DELETE FROM products WHERE tenant_id = ?").run(t);
   }
 

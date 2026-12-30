@@ -4,9 +4,10 @@ export const LIMITS = {
   homeHtmlBytes: 60 * 1024,
   cssBytes: 24 * 1024,
   jsBytes: 10 * 1024,
-  /** 003: loaded only on stores that take orders (cart.js) and only on the cart page (checkout.js). */
-  orderJsBytes: 12 * 1024,
+  /** 003: loaded only on stores that take orders (cart.js) and only on the cart page (checkout.js).
+   *  1.18: both scripts grew by about 1 KB for promotions. */
+  orderJsBytes: 13 * 1024,
   statusHtmlBytes: 30 * 1024,
-  cartJsBytes: 16 * 1024,
+  cartJsBytes: 17 * 1024,
   checkoutJsBytes: 10 * 1024,
 } as const;

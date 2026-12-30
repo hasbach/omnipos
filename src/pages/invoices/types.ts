@@ -69,6 +69,10 @@ export interface LineDraft {
   /** Catalog tier price at the moment this line was added/repriced — for the "tier price" hint. */
   catalogPrice?: number;
   minPrice?: number | null;
+  /** Promotion: free items the person chose to give (0 = none); empty = what it gives. */
+  gift?: number | null;
+  /** The promotion this invoice was made with: it stays valid when the invoice is edited later. */
+  deal?: { buy: number; free: number } | null;
 }
 
 export interface PaymentDraft {

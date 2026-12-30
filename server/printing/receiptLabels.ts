@@ -18,6 +18,7 @@ export interface ReceiptLabels {
   itemPrice: string;
   subtotal: string;
   discount: string;
+  promo: string;             // under a free line of a promotion
   tax: string;
   total: string;
   totalLocal: string;        // prefix of the local-currency total line, followed by the currency symbol ("Total LL")
@@ -54,6 +55,7 @@ const LABELS: Record<ReceiptLanguage, ReceiptLabels> = {
     itemPrice: 'Price',
     subtotal: 'Subtotal',
     discount: 'Discount',
+    promo: 'Free (buy {buy}, get {free})',
     tax: 'Tax',
     total: 'TOTAL',
     totalLocal: 'Total',
@@ -85,6 +87,7 @@ const LABELS: Record<ReceiptLanguage, ReceiptLabels> = {
     itemPrice: 'السعر',
     subtotal: 'المجموع الفرعي',
     discount: 'الخصم',
+    promo: 'مجاناً (اشترِ {buy} واحصل على {free})',
     tax: 'الضريبة',
     total: 'المجموع',
     totalLocal: 'المجموع بـ',
@@ -114,6 +117,7 @@ const LABELS: Record<ReceiptLanguage, ReceiptLabels> = {
     itemPrice: 'Prix',
     subtotal: 'Sous-total',
     discount: 'Remise',
+    promo: 'Offert ({buy} achetés, {free} offert)',
     tax: 'Taxe',
     total: 'TOTAL',
     totalLocal: 'Total en',

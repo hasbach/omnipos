@@ -496,6 +496,48 @@ for (const t of ['transaction_items', 'archived_transaction_items']) {
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN bundle_line INTEGER;`); } catch {}
 }
 
+// A product sold "by the box" (base unit = box): what one of them contains, for customers who sell by the piece.
+try { db.exec("ALTER TABLE products ADD COLUMN content_qty REAL;"); } catch {}
+try { db.exec("ALTER TABLE products ADD COLUMN content_unit TEXT;"); } catch {}
+try { db.exec("ALTER TABLE products ADD COLUMN content_barcode TEXT;"); } catch {}
+// 1 = added by a supplier order, nobody has checked its price and details in the product editor yet.
+try { db.exec("ALTER TABLE products ADD COLUMN needs_review INTEGER;"); } catch {}
+// Promotions (buy 10, get 1 free) for the marketplace, the online store (channel) and sales made here (at_register), and which local product (and how many
+// pieces of it) a supplier's item is. Both sync; dates are ISO instants.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS product_promotions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    unit_scope TEXT NOT NULL DEFAULT 'any',
+    uom_id INTEGER,
+    buy_qty REAL NOT NULL,
+    free_qty REAL NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'all',
+    at_register INTEGER NOT NULL DEFAULT 0,
+    starts_at TEXT,
+    ends_at TEXT,
+    active INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE INDEX IF NOT EXISTS idx_product_promotions_product ON product_promotions(tenant_id, product_id);
+  CREATE TABLE IF NOT EXISTS b2b_product_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL,
+    relationship_id TEXT NOT NULL,
+    listing TEXT NOT NULL,
+    offer TEXT NOT NULL,
+    product_id INTEGER,
+    pieces REAL
+  );
+  CREATE INDEX IF NOT EXISTS idx_b2b_product_links_offer ON b2b_product_links(tenant_id, relationship_id, offer);
+`);
+// A promotion saved before it could run on register sales stays where it was: online only.
+try { db.exec("ALTER TABLE product_promotions ADD COLUMN at_register INTEGER NOT NULL DEFAULT 0;"); } catch {}
+// A free line of a sale (price 0): the promotion that gave it. Live column => archived twin => copied by settlement.
+for (const t of ['transaction_items', 'archived_transaction_items']) {
+  for (const col of ['promo_buy', 'promo_free']) { try { db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} REAL;`); } catch {} }
+}
+
 // Same rule as unit_cost above: live column => archived twin => copied by settlement.
 for (const t of ['transaction_items', 'archived_transaction_items']) {
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN uom_id INTEGER;`); } catch {}
@@ -794,6 +836,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_order_events_order ON order_events(order_id);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_order ON transactions(order_global_id) WHERE order_global_id IS NOT NULL;
 `);
+// The promotion an online order line got, and the free pieces it brings (decided by the cloud).
+for (const col of ['promo_buy', 'promo_free', 'free_qty']) { try { db.exec(`ALTER TABLE order_lines ADD COLUMN ${col} REAL;`); } catch {} }
 
 // OmniPulse OR (Paid Add-On Module): Operations Research tables (Owner Draw, PO Cash-Lock,
 // 5-Minute ABC Cycle Count, Virtual Cash Buckets, Fixed Obligations, Nightly Pipeline).
@@ -1060,7 +1104,7 @@ try { db.exec("ALTER TABLE or_owner_draws ADD COLUMN core_cash_global_id TEXT;")
 // Local-only tables are never synced, so they get no sync columns or triggers (adding created_at
 // to them failed with "non-constant default" at every start). sync_tombstones' global_id is the
 // TOMBSTONED row's id, not its own.
-const localOnlyTables = new Set(['b2b_drafts', 'purchase_drafts', 'sync_tombstones', '_migrations', 'cloud_session', 'sync_cursor', 'sync_health', 'or_sku_metrics', 'or_pipeline_runs']);
+const localOnlyTables = new Set(['monitor_moves_applied', 'b2b_drafts', 'purchase_drafts', 'sync_tombstones', '_migrations', 'cloud_session', 'sync_cursor', 'sync_health', 'or_sku_metrics', 'or_pipeline_runs']);
 const allTables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
 for (const table of allTables) {
   if (localOnlyTables.has(table.name)) continue;

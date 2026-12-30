@@ -1,10 +1,12 @@
 import { useTradeDraft } from '../../lib/useTradeDraft';
 import { TradeOrders } from './TradeOrders';
 import React, { useState } from 'react';
+import { Gift } from 'lucide-react';
 import { Button, Field, Input, useConfirm } from '../../components/ui';
 import { useI18n } from '../../intl/index';
 import { api } from '../../lib/api';
 import { usePermissions } from '../../lib/usePermissions';
+import { promoFree } from '../../lib/unitKinds';
 import { summarizeCatalog, type CatalogOffer, type Worksheet } from '../../lib/b2bCatalog';
 
 type Result = { revision: number; shared: boolean; store: string; items: CatalogOffer[]; more: boolean };
@@ -112,9 +114,13 @@ export function PrivateCatalog({ row, store, onRevision, openCatalog, initialOrd
           <div className="font-semibold"><bdi>{item.title}</bdi> · <bdi>{item.unit}</bdi>
             {item.factor !== 1 && <> ({item.factor} × <bdi>{item.base}</bdi>)</>}</div>
           <div className="text-xs text-text-3">{item.category && <><bdi>{item.category}</bdi> · </>}{t('commerce_stock_' + item.stock)}
-            {!!item.minimum && <> · {label('min_qty')} {item.minimum} <bdi>{item.base}</bdi></>}</div>
+            {!!item.minimum && <> · {label('min_qty')} {item.minimum} <bdi>{item.base}</bdi></>}
+            {item.content && <> · {t('content_one').replace('{unit}',item.unit).replace('{n}',String(item.content.qty)).replace('{base}',item.content.unit)}</>}</div>
+          {item.promo && <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-xs font-semibold text-success"><Gift size={12} aria-hidden="true"/>
+            {t('promo_line').replace('{buy}',String(item.promo.buy)).replace('{free}',String(item.promo.free))}</span>}
         </div>
         <div className="font-semibold tabular-nums"><bdi>{usd(item.price)}</bdi>
+          {(item.content || item.factor>1) && <div className="text-xs font-normal text-text-3"><bdi>{usd(item.price/(item.content?item.content.qty*item.factor:item.factor))}</bdi> / <bdi>{item.content?.unit ?? item.base}</bdi></div>}
           {item.custom && <div className="text-xs font-normal">{label('tier')} <bdi>{usd(item.tier!)}</bdi></div>}
         </div>
         {publish && can('products.edit') && <form key={data.revision} className="flex flex-wrap items-end gap-2"
@@ -138,6 +144,7 @@ export function PrivateCatalog({ row, store, onRevision, openCatalog, initialOrd
       {Object.keys(lines).length > 0 && <div className="grid gap-2 border-t border-border pt-3">
         {Object.values(lines).map(({item,quantity:q}) => <div key={item.offer} className="flex flex-wrap items-center gap-2">
           <span className="me-auto">{q} × <bdi>{item.title}</bdi> · <bdi>{item.unit}</bdi>
+            {promoFree(q,item.promo)>0 && <strong className="ms-2 text-success">{t('promo_plus_free').replace('{n}',String(promoFree(q,item.promo)))}</strong>}
             {summary.short.has(item.listing) && <span className="ms-2 text-danger">{label('min_qty')} {item.minimum} {item.base}</span>}</span>
           <bdi>{usd(q*item.price)}</bdi>
           {data.items.filter(i=>i.offer===item.offer && i.price!==item.price).map(i=>

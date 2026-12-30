@@ -143,6 +143,7 @@ export default function OrderHistoryPreview({ tx, refreshKey, currencies, t, lan
                     <div className="font-semibold text-sm text-text break-words">
                       {it.product_name || `#${it.product_id}`}
                       {unit && <span className="ms-2 text-xs font-bold text-primary">{unit}</span>}
+                      {!!it.promo_buy && <span className="ms-2 text-xs font-bold text-success">{t('promo_free_goods', 'Free')} · {t('promo_line', 'Buy {buy}, get {free} free', { buy: it.promo_buy, free: it.promo_free })}</span>}
                     </div>
                     <div className="text-xs font-mono num text-text-2">
                       {formatNumber(qty, { decimals: Number.isInteger(qty) ? 0 : 3 })} × {formatMoney(unitPrice, USD)}

@@ -3,6 +3,7 @@ import { Search, Package, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronsDow
 import { usePosContext } from '../context/PosContext';
 import { useI18n } from '../intl/index';
 import { Badge } from './ui';
+import { dealFor } from '../lib/promotions';
 import { formatMoney } from '../lib/format';
 import { usePosLayout } from '../hooks/usePosLayout';
 import { useSettings } from '../lib/useSettings';
@@ -222,6 +223,9 @@ export default function ProductGrid() {
       {/* Scrollable Product Grid */}
       <div className="flex-1 min-h-0 overflow-y-auto p-3 grid gap-2 content-start" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${tile.min}px, 1fr))` }}>
         {paginatedProducts.map((p: any) => {
+          // The first unit that has a running promotion: "10 + 1 free", with the unit when it isn't the piece.
+          const dealUnit = p.promos ? [null, ...(p.units || [])].find((u: any) => dealFor(p.promos, u?.id)) : undefined;
+          const deal = dealUnit !== undefined ? dealFor(p.promos, dealUnit?.id) : null;
           const unit = unitPriceUSD(p, 1);
           const showImage = posShowImages && !!p.image_url && !brokenImages[p.image_url];
           return (
@@ -248,6 +252,7 @@ export default function ProductGrid() {
             <div className="flex justify-between items-end gap-1">
               <div className="min-w-0">
                 <div className={`${tile.price} font-bold num text-text`}>{formatMoney(unit, { code: 'USD', symbol: '$' })}</div>
+                {deal && <div className="text-[10px] leading-4 font-bold text-success num" title={t('promo_line', 'Buy {buy}, get {free} free', deal)}>{deal.buy} + {deal.free} {t('promo_free_goods', 'Free')}{dealUnit ? ` · ${dealUnit.name}` : ''}</div>}
                 <div className="text-[10px] uppercase font-bold truncate text-[color-mix(in_srgb,var(--cat)_70%,var(--text))]">{p.category}</div>
               </div>
               {stockBadge(p)}

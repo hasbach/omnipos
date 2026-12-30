@@ -1,33 +1,32 @@
 import React, { useState } from 'react';
-import { Button, Field, Input, Select, useConfirm } from '../../components/ui';
+import { Button, Combobox, Field, Input, Select, useConfirm } from '../../components/ui';
 import { useI18n } from '../../intl/index';
 import { api } from '../../lib/api';
 import { useTradeDraft } from '../../lib/useTradeDraft';
+import { piecesFor } from '../../lib/unitKinds';
 import type { Detail } from './TradeOrders';
 
 type Product = {
-  global_id:string; name:string; barcodes:string[]; unit:string; track_inventory:number; is_bundle:number; deleted_at?:string;
+  global_id:string; name:string; barcodes:string[]; unit:string; units?:{name:string;factor:number}[]; track_inventory:number; is_bundle:number; deleted_at?:string;
 };
-type Count = { qty:string; product:string; reason:string };
+type Count = { qty:string; product:string; reason:string; pieces?:string };
+/** Which of my products an item is (server/b2bProducts.ts). `how` 'new' = not in my list yet: receiving adds it. */
+type Known = { product:string|null; name:string|null; unit:string|null; pieces:number|null; sure:boolean; how:'linked'|'barcode'|'name'|'new' };
 type Props = { relationship:string; order:Detail; receive:boolean; submit:(data:FormData)=>void };
 const productName = (p:Product) => [p.name,p.barcodes?.join(' / '),p.global_id.slice(-6)].filter(Boolean).join(' · ');
-const sameUnit = (p:Product,base:string) => (p.unit??'pcs').trim().toLowerCase()===base.trim().toLowerCase();
 
-function Match({products,base,offer,value,onChange}:{
-  products:Product[];base:string;offer:string;value:string;onChange:(id:string)=>void
+function Match({products,offer,value,known,onChange}:{
+  products:Product[];offer:string;value:string;known?:Known;onChange:(id:string)=>void
 }) {
   const {t} = useI18n();
-  const [query,setQuery] = useState('');
-  const chosen = products.find(p=>p.global_id===value && sameUnit(p,base));
-  const matches = products.filter(p=>p!==chosen && sameUnit(p,base) &&
-    productName(p).toLowerCase().includes(query.trim().toLowerCase())).slice(0,40);
-  if (chosen) matches.unshift(chosen);
-  return <div className="grid min-w-0 grow gap-1">
-    <Input placeholder={t('trade_lookup')} aria-label={t('trade_lookup')} value={query} onChange={e=>setQuery(e.target.value)}/>
-    <Select required aria-label={t('trade_match')} name={'product-'+offer} value={chosen?.global_id ?? ''}
-      onChange={e=>onChange(e.target.value)}
-      options={[{value:'',label:t('trade_match')+' · '+base},...matches.map(p=>({value:p.global_id,label:productName(p)}))]}/>
-    {value && !chosen && <span className="text-danger">{t('trade_mapping')}</span>}
+  // The combobox draws at most its first rows; typing searches name, barcodes and all products.
+  const options = [
+    ...(known?.how==='new' ? [{value:'new',label:t('trade_new_item').replace('{name}',known.name??'')}] : []),
+    ...products.map(p=>({value:p.global_id,label:p.name,secondary:p.barcodes?.[0],keywords:p.barcodes?.join(' ')})),
+  ];
+  return <div className="min-w-52 grow">
+    <Combobox aria-label={t('trade_match')} placeholder={t('trade_match')} value={value} options={options} onChange={onChange}/>
+    <input type="hidden" name={'product-'+offer} value={value}/>
   </div>;
 }
 
@@ -54,6 +53,7 @@ function Shipment({relationship,order,receive,submit,h,selected,select}:Props & 
   const allowed = receive && !receipt;
   const draft = useTradeDraft<Count>(allowed,relationship,order.id,h.id);
   const [products,setProducts] = useState<Product[]>([]);
+  const [known,setKnown] = useState<Record<string,Known>>({});
   const [loading,setLoading] = useState(false);
   const [failed,setFailed] = useState(false);
   const editing = allowed && draft.ready && selected===h.id && !!draft.data;
@@ -65,11 +65,14 @@ function Shipment({relationship,order,receive,submit,h,selected,select}:Props & 
     setLoading(true);
     setFailed(false);
     try {
-      const local = await api.get<Product[]>('/api/products');
+      const [local,found] = await Promise.all([api.get<Product[]>('/api/products'),
+        api.post<Record<string,Known>>('/api/commerce/match',{id:relationship,lines:order.lines.filter(x=>h.quantities[x.offer]>0)})]);
+      setKnown(found);
       setProducts(local.filter(p=>p.global_id && !p.deleted_at && !p.is_bundle && p.track_inventory!==0));
       if (!draft.data) {
         const counts = Object.entries(h.quantities).filter(([,sent])=>sent>0)
-          .map(([key,sent])=>[key,{qty:String(sent),product:'',reason:''}]);
+          .map(([key,sent])=>[key,{qty:String(sent),reason:'',product:found[key]?.product ?? (found[key]?.how==='new'?'new':''),
+            pieces:found[key]?.pieces?String(found[key].pieces):''}]);
         void draft.update({lines:Object.fromEntries(counts),note:''});
       }
     } catch { setFailed(true); select(''); }
@@ -78,12 +81,19 @@ function Shipment({relationship,order,receive,submit,h,selected,select}:Props & 
   function change(key:string,patch:Partial<Count>) {
     void draft.update({lines:{...lines,[key]:{...lines[key],...patch}},note});
   }
+  // Another product chosen by hand: work the pieces out again from its own units.
+  function choose(key:string,product:string) {
+    const line=order.lines.find(x=>x.offer===key)!, p=products.find(x=>x.global_id===product), k=known[key];
+    const pieces=product==='new' || product===k?.product ? k?.pieces : p ? piecesFor({unit:line.unit,factor:line.factor,base:line.base,content:line.content ?? line.details?.content},p)?.pieces : null;
+    change(key,{product,pieces:pieces?String(pieces):''});
+  }
   async function discard() {
     if (await ask({title:l('discard'),description:'#'+h.id.slice(0,8),confirmLabel:l('discard'),variant:'danger'})) {
       await draft.update(null);
       select('');
     }
   }
+  const mine = (product:string,k?:Known) => products.find(p=>p.global_id===product)?.unit || (product==='new' ? k?.unit : '') || 'pcs';
   return <form className="grid min-w-0 gap-2 rounded-lg border border-border p-3"
     onSubmit={e=>{
       e.preventDefault();
@@ -95,6 +105,7 @@ function Shipment({relationship,order,receive,submit,h,selected,select}:Props & 
       for (const p of products) {
         if (chosen.has(p.global_id)) form.set('name-'+p.global_id,productName(p));
       }
+      form.set('name-new',l('new_short'));
       submit(form);
     }}>
     <div className="flex flex-wrap items-center gap-2">
@@ -114,6 +125,7 @@ function Shipment({relationship,order,receive,submit,h,selected,select}:Props & 
       const shortage=receipt?.shortages[k];
       return <div key={k} className="grid min-w-0 gap-2 border-t border-border pt-2">
         <div><bdi>{x.title}</bdi> · {sent} × {x.unit} ({x.factor} {x.base})
+          {x.free_of && <strong className="ms-2 text-success">{t('promo_free_goods')}</strong>}
           {event && <> · {l('received')} {event.quantities[k]}</>}
           {shortage && <strong className="ms-2 text-danger">{shortage.qty} · {l(shortage.reason)}</strong>}
         </div>
@@ -123,8 +135,14 @@ function Shipment({relationship,order,receive,submit,h,selected,select}:Props & 
               onChange={e=>change(k,{qty:e.target.value})}/>
           </Field>
           {qty>0 && <>
-            <span>+{Number((qty*x.factor).toFixed(6))} {x.base}</span>
-            <Match products={products} base={x.base} offer={k} value={line.product} onChange={product=>change(k,{product})}/>
+            <Match products={products} offer={k} value={line.product} known={known[k]} onChange={product=>choose(k,product)}/>
+            <Field label={l('pieces_in').replace('{unit}',x.unit).replace('{base}',mine(line.product,known[k]))} className="w-40">
+              <Input name={'pieces-'+k} required type="number" min={0.000001} step="any" invalid={!(Number(line.pieces)>0)} value={line.pieces ?? ''}
+                onChange={e=>change(k,{pieces:e.target.value})}/>
+            </Field>
+            <span className={'pb-2 text-sm font-semibold '+(Number(line.pieces)>0?'text-success':'text-danger')}>
+              {Number(line.pieces)>0 ? '+'+Number((qty*Number(line.pieces)).toFixed(6))+' '+mine(line.product,known[k]) : l('pieces_ask')}</span>
+            {known[k] && line.product===(known[k].product ?? 'new') && !known[k].sure && Number(line.pieces)>0 && <span className="pb-2 text-xs text-accent">{l('pieces_check')}</span>}
           </>}
           {qty<sent && <Field label={l('reason')}><Select name={'why-'+k} required value={line.reason}
             onChange={e=>change(k,{reason:e.target.value})}

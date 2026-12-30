@@ -31,7 +31,12 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\build-si
 
 Replace the placeholder including angle brackets. The check looks for the selected certificate, date range and private key. After updating the version and testing the release commit, omit -CheckOnly to build. Verify the script reports success for the installer, portable executable and unpacked app. It checks Windows trust and the signer thumbprint. Never distribute a failed build.
 
-Publishing is separate. Use the matching version tag on [GitHub Releases](https://github.com/hasbach/omnipos/releases) and upload the verified installer, blockmap, portable executable and latest.yml from the same output directory. Publishing can trigger automatic updates for installed customers.
+Publishing is separate, and it can trigger automatic updates for installed customers. Installed apps look for new versions in the public [omnipos-releases](https://github.com/hasbach/omnipos-releases/releases) repository, which holds only installers and never code. Create a release there with the matching version tag (such as `v1.19.0`) and upload the verified installer, blockmap, portable executable and latest.yml from the same output directory.
+
+- **1.18.0 goes in both repositories.** Versions up to 1.17.0 look for updates in the code repository, so publish 1.18.0 there too, with the same four files.
+- **Later versions go in omnipos-releases only.**
+- **Keep the code repository public until every register is on 1.18.0.** A register that is still older then stops finding updates and needs the installer by hand.
+- **Signing:** once a signed version is installed, it only accepts updates signed by the same publisher. The releases up to 1.17.0 were not signed.
 
 ## License Activation
 

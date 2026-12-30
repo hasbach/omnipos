@@ -13,7 +13,7 @@ const useFixture = process.argv.includes('--source=fixture');
 const config = loadConfig();
 const ordering = process.argv.includes('--ordering=online') ? 'online' : process.argv.includes('--ordering');
 if (useFixture && ordering === 'online') config.orderGatewayKey = 'fixture-only';
-const data: DataSource = useFixture ? new FixtureSource(demoFixture(60, { ordering })) : new SupabaseRpcSource(config.supabaseUrl, config.supabaseAnonKey);
+const data: DataSource = useFixture ? new FixtureSource(demoFixture(60, { ordering, promotions: true })) : new SupabaseRpcSource(config.supabaseUrl, config.supabaseAnonKey);
 
 createStorefrontServer({ config, data, gateway: useFixture ? new FixtureOrderGateway(data as FixtureSource) : undefined, assetCache: 'no-cache' }).listen(PORT, () => {
   console.log(`Storefront dev server on http://localhost:${PORT}/s/${useFixture ? 'beirut-market' : '<address>'} (${useFixture ? 'fixture' : 'cloud'} data)`);

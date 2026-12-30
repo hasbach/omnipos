@@ -59,6 +59,10 @@ export function resolveLang(params: PageParams, store: PublicStore | null): Lang
   return LANGS.includes(d as Lang) ? (d as Lang) : 'en';
 }
 
+/** A promotion only adds a line of text here; the page never fails because of it. */
+const promotionsOf = (data: DataSource, address: string, preview?: string | null) =>
+  data.promotions ? data.promotions(address, preview).catch(() => []) : Promise.resolve([]);
+
 export async function handle(req: StoreRequest, deps: Deps): Promise<StoreResponse> {
   const { config } = deps;
   const r = route(req.host, req.url, config.storefrontDomain);
@@ -129,7 +133,8 @@ export async function handle(req: StoreRequest, deps: Deps): Promise<StoreRespon
     const order = ordering
       ? {
           cartHref: ctx.link('/cart'),
-          json: orderJsonScript(orderPayload({ store, lang, address: r.address, canonicalHome: ctx.canonicalHome, link: ctx.link, assetVersion: deps.assetVersion, gatewayKey: config.orderGatewayKey })),
+          json: orderJsonScript(orderPayload({ store, lang, address: r.address, canonicalHome: ctx.canonicalHome, link: ctx.link, assetVersion: deps.assetVersion, gatewayKey: config.orderGatewayKey,
+            promotions: r.kind === 'cart' ? await promotionsOf(deps.data, r.address, preview) : undefined })),
         }
       : undefined;
 
@@ -142,19 +147,19 @@ export async function handle(req: StoreRequest, deps: Deps): Promise<StoreRespon
     }
 
     if (r.kind === 'home') {
-      const page = await deps.data.listListings(r.address, {
+      const [page, promotions] = await Promise.all([deps.data.listListings(r.address, {
         category: r.params.category, search: r.params.search, limit: PAGE_SIZE, offset: (r.params.page - 1) * PAGE_SIZE,
-      }, preview);
-      const out = renderHome(ctx, page, ordering);
+      }, preview), promotionsOf(deps.data, r.address, preview)]);
+      const out = renderHome(ctx, page, ordering, promotions);
       return htmlResponse(200, shell(lang, out.meta, out.body, store, homeHref, store.is_preview, langLinks, order), cache, extra);
     }
 
-    const listing = await deps.data.getListing(r.address, r.listingId, preview);
+    const [listing, promotions] = await Promise.all([deps.data.getListing(r.address, r.listingId, preview), promotionsOf(deps.data, r.address, preview)]);
     if (!listing) {
       const body = statusBody(lang, 'product_unavailable', { href: homeHref, label: t(lang, 'visit_store') });
       return htmlResponse(404, shell(lang, { title: t(lang, 'product_unavailable_title') }, body, store, homeHref, true), preview ? CACHE_PREVIEW : CACHE_SHORT, extra);
     }
-    const out = renderProduct(ctx, listing, ordering);
+    const out = renderProduct(ctx, listing, ordering, promotions);
     return htmlResponse(200, shell(lang, out.meta, out.body, store, homeHref, store.is_preview, langLinks, order), cache, extra);
   } catch (e) {
     if (!(e instanceof UpstreamError)) throw e;

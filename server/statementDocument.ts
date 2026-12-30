@@ -2,7 +2,7 @@
 // (activity mode) a translated label per row. Shared by GET /api/reports/statement/:id(/html) and
 // POST /api/print/statement so every output prints exactly the same content.
 import { db } from './db.js';
-import { buildOpenStatement, buildActivityStatement, localStampLabel, type OpenStatement, type ActivityStatement, type ActivityRow } from './statement.js';
+import { buildOpenStatement, buildActivityStatement, localStampLabel, round2, type OpenStatement, type ActivityStatement, type ActivityRow } from './statement.js';
 import { effectiveLocalRate } from './localCurrency.js';
 import { statementLabels, type StatementLabels, type StatementLanguage } from './printing/statementLabels.js';
 import { paymentMethodLabel } from './printing/receiptLabels.js';
@@ -17,7 +17,9 @@ export interface StatementDocument {
   labels: StatementLabels;
   printed_at: string;
   open?: OpenStatement;
-  activity?: Omit<ActivityStatement, 'rows'> & { rows: DocActivityRow[]; from_label: string; to_label: string };
+  activity?: Omit<ActivityStatement, 'rows'> & { rows: DocActivityRow[]; from_label: string; to_label: string;
+    /** closing - opening (app sign convention): what this period alone did to the balance. */
+    difference: number };
   local_currency: { code: string; symbol: string; rate: number } | null;
 }
 
@@ -73,6 +75,7 @@ export function buildStatementDocument(tenantId: number, stakeholderId: number |
     ...a,
     from_label: dmy(a.from),
     to_label: dmy(a.to),
+    difference: round2(a.closing - a.opening),
     rows: a.rows.map((r) => {
       const kind = labels.kinds[r.type] ?? r.type;
       const method = r.method ? labels.methods[r.method] ?? paymentMethodLabel(business.language, r.method) : null;

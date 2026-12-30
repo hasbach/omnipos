@@ -9,7 +9,7 @@ export interface UpdatesSectionProps {
   onShowUpdate: () => void;
 }
 
-type UpdateState = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'latest' | 'error';
+type UpdateState = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'latest' | 'none' | 'error';
 
 function licenseActive(type?: string, expiry?: string): boolean {
   if (type === 'lifetime') return true;
@@ -52,6 +52,10 @@ export function UpdatesSection({ tenant, onShowUpdate }: UpdatesSectionProps) {
         case 'not-available':
           setUpdateState('latest');
           setUpdateInfo({ version: data.version });
+          break;
+        case 'none-published':
+          setUpdateState('none');
+          setUpdateInfo({});
           break;
         case 'error':
           setUpdateState('error');
@@ -161,6 +165,7 @@ export function UpdatesSection({ tenant, onShowUpdate }: UpdatesSectionProps) {
                     .replace('{percent}', updateInfo.percent != null ? String(Math.round(updateInfo.percent)) : '')}
                 {updateState === 'downloaded' && t('set_update_ready').replace('{version}', updateInfo.version || '')}
                 {updateState === 'latest' && t('set_update_latest')}
+                {updateState === 'none' && t('set_update_none')}
                 {updateState === 'error' && <span className="text-danger normal-case">{updateInfo.message || 'Update check failed'}</span>}
                 {updateState === 'idle' && t('set_update_idle')}
               </span>

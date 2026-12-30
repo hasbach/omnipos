@@ -3,7 +3,8 @@
 // Mirrors the cloud public catalog (supabase/migrations/2026-10-19_storefront.sql): same gates (open,
 // retail/hybrid, commerce on), same visible-listing rule and the same field allow-list.
 import { isCommerceEnabled, listListings, listStores } from '../server/commerce.js';
-import { normalizeStore, type DataSource, type ListingPage, type ListingQuery, type PublicListing, type PublicStore } from '../storefront/src/data.js';
+import { listPromotions } from '../server/promotions.js';
+import { normalizeStore, type DataSource, type ListingPage, type ListingQuery, type PublicListing, type PublicPromotion, type PublicStore } from '../storefront/src/data.js';
 
 /** 003 unit keys ("base" / unit global ids) as the cloud reads them: only a non-empty array of strings restricts. */
 function orderableKeys(v: unknown): string[] | null {
@@ -100,5 +101,22 @@ export class LocalDbSource implements DataSource {
     if (!s) return null;
     const l = this.visible(s).find((x) => x.listing_id === listingId);
     return l ? this.strip(l) : null;
+  }
+
+  /** Same choice as the cloud's _promo_for: the most generous running promotion of the unit. */
+  async promotions(address: string, preview?: string | null): Promise<PublicPromotion[]> {
+    const s = this.openStore(address, preview);
+    if (!s) return [];
+    const now = new Date().toISOString();
+    const running = (listPromotions(this.tenantId) as any[]).filter((p) => p.active && ['all', 'store'].includes(p.channel) && (!p.starts_at || p.starts_at <= now) && (!p.ends_at || p.ends_at > now));
+    const products = new Map((this.db.prepare('SELECT global_id, product_id FROM store_listings WHERE tenant_id = ? AND store_id = ? AND deleted_at IS NULL').all(this.tenantId, s.id) as any[]).map((l) => [l.global_id, l.product_id]));
+    return this.visible(s).flatMap((l) => {
+      const mine = running.filter((p) => p.product_id === products.get(l.listing_id));
+      return [{ key: 'base', name: l.unit }, ...l.units.map((u) => ({ key: u.unit_id, name: u.name }))].flatMap((u) => {
+        const best = mine.filter((p) => p.unit_scope === 'any' || (p.unit_scope === 'base' && u.key === 'base') || (p.unit_scope === 'unit' && u.key !== 'base' && p.unit_name === u.name))
+          .sort((a, b) => b.free_qty / b.buy_qty - a.free_qty / a.buy_qty || a.buy_qty - b.buy_qty)[0];
+        return best ? [{ listing_id: l.listing_id, unit: u.key, buy_qty: best.buy_qty, free_qty: best.free_qty }] : [];
+      });
+    });
   }
 }

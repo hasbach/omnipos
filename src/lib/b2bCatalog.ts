@@ -3,6 +3,10 @@ export interface CatalogOffer {
   unit: string; base: string; factor: number; minimum: number | null;
   stock: 'in_stock' | 'low_stock' | 'out_of_stock';
   price: number; custom?: boolean; tier?: number;
+  /** Buy `buy`, get `free` more of the same unit at no cost. */
+  promo?: { buy: number; free: number; ends?: string | null };
+  /** Sold by the box: what one contains. */
+  content?: { qty: number; unit: string };
 }
 export type Worksheet = Record<string, { item: CatalogOffer; quantity: number }>;
 
