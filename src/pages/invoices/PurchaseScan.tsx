@@ -5,9 +5,12 @@ import { api } from '../../lib/api';
 import { effectiveLocalCurrency } from '../../lib/orderTotals';
 import type { Product, Stakeholder } from '../../types';
 import { nextKey, type CurrencyRow, type LineDraft } from './types';
-interface ScanLine { name: string; quantity: number; unit_price: number; unit?: string; product_id: number; uom_id: string; candidates: { product_id: number; score: number }[] }
-interface ScanDraft { supplier_id: number | null; supplier_name: string; invoice_date: string; invoice_number: string; currency: string; discount?: number; total: number; lines: ScanLine[] }
-export function PurchaseScan({ products, suppliers, currencies, onApply }: {
+export interface ScanLine { name: string; quantity: number; unit_price: number; unit?: string; product_id: number; uom_id: string; candidates: { product_id: number; score: number }[] }
+export interface ScanDraft { supplier_id: number | null; supplier_name: string; invoice_date: string; invoice_number: string; currency: string; discount?: number; total: number; lines: ScanLine[] }
+/** `scanned`: an invoice photographed and checked on the online monitor, opened here to finish. */
+export interface MonitorScan { id: string; user_name: string | null; image: string | null; draft: ScanDraft }
+export function PurchaseScan({ products, suppliers, currencies, onApply, scanned }: {
+  scanned?: MonitorScan;
   products: Product[]; suppliers: Stakeholder[]; currencies: CurrencyRow[];
   onApply: (draft: { lines: LineDraft[]; supplier: number; date: string; reference: string; discount: number }) => void;
 }) {
@@ -16,7 +19,7 @@ export function PurchaseScan({ products, suppliers, currencies, onApply }: {
   const cameraRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [draft, setDraft] = useState<ScanDraft | null>(null);
+  const [draft, setDraft] = useState<ScanDraft | null>(scanned?.draft || null);
   const patch = (index: number, values: Partial<ScanLine>) => setDraft(d => d && ({ ...d, lines: d.lines.map((l, i) => i === index ? { ...l, ...values } : l) }));
   const supplier = suppliers.find(s => s.id === draft?.supplier_id);
   const local = effectiveLocalCurrency(currencies, supplier || null);
@@ -100,6 +103,7 @@ export function PurchaseScan({ products, suppliers, currencies, onApply }: {
         {t('scan_camera')}
       </Button>
       {error && <p role="alert" className="text-danger">{error}</p>}
+      {scanned?.image && <img src={scanned.image} alt={t('msc_photo')} className="max-h-96 w-full rounded border border-border object-contain" />}
       {draft && <fieldset disabled={busy} className="space-y-3">
         <p>{t('scan_review')}</p>
         <p>{draft.supplier_name} · {draft.currency} · {draft.total}</p>

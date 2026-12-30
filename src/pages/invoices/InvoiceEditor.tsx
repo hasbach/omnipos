@@ -1,5 +1,5 @@
 import type {PendingPurchase} from './PurchaseQueue';
-import { PurchaseScan } from './PurchaseScan';
+import { PurchaseScan, type MonitorScan } from './PurchaseScan';
 import React, { forwardRef, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Plus, Search, Trash2 } from 'lucide-react';
 import {
@@ -82,6 +82,9 @@ export interface InvoiceEditorProps {
   txType: 'sale' | 'purchase';
   editingId: number | null;
   pending?: PendingPurchase;
+  /** An invoice scanned on the online monitor; onScanSaved runs once it is safely in a saved purchase. */
+  scanned?: MonitorScan;
+  onScanSaved?: (id: string) => void;
   products: Product[];
   stakeholders: Stakeholder[];
   currencies: CurrencyRow[];
@@ -101,7 +104,7 @@ function nowLocalDateTime(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function InvoiceEditor({ open, onClose, txType, editingId, pending, products, stakeholders, currencies, onSaved }: InvoiceEditorProps) {
+export function InvoiceEditor({ open, onClose, txType, editingId, pending, scanned, onScanSaved, products, stakeholders, currencies, onSaved }: InvoiceEditorProps) {
   const { t } = useI18n();
   const toast = useToast();
   const confirm = useConfirm();
@@ -129,6 +132,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, produ
   const staged=isPurchase && !editingId;
   const [failedSave,setFailedSave]=useState(false);
   const [documentRow,setDocumentRow]=useState<PendingPurchase>();
+  const scanApplied=useRef(false);
   const finalized=staged && documentRow?.state==='finalized';
   const [archived, setArchived] = useState(false);
 
@@ -227,7 +231,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, produ
     if (!open) return;
     setDirty(false);
     setFieldErrors({});
-    setFailedSave(false);setDocumentRow(staged ? pending : undefined);
+    setFailedSave(false);setDocumentRow(staged ? pending : undefined);scanApplied.current=false;
     setLinkedPoId('');setLinkedPoFinal(true);setProductSearch('');
     if(staged && pending){
       const d=pending.data;
@@ -496,6 +500,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, produ
           priceLevel:priceLevelsEnabled?priceLevel:'retail',linkedPoId,linkedPoFinal};
         row=await postJson<PendingPurchase>('/api/purchase-drafts',{id:row?.id,revision:row?.revision,data});
         setDocumentRow(row);setFailedSave(false);setDirty(false);
+        if(scanned&&scanApplied.current){scanApplied.current=false;onScanSaved?.(scanned.id)}
         if(action==='save'){toast.success(t('pd_saved'));onClose();return}
       }
       if(!row)return;
@@ -655,11 +660,13 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, produ
         <div inert={finalized||saving} className="grid grid-cols-3 gap-6">
           <div className="col-span-2 space-y-4">
             {staged && !finalized && <PurchaseScan
-              key={String(open)}
+              key={String(open)+(scanned?.id||'')}
+              scanned={pending ? undefined : scanned}
               products={products}
               suppliers={parties}
               currencies={currencies}
               onApply={draft => {
+                scanApplied.current=!!scanned;
                 setLines(draft.lines);
                 setPartyId(draft.supplier);setLinkedPoId('');setLinkedPoFinal(true);
                 // The purchase is recorded today (POST keeps its own date); the supplier's date goes in the notes.

@@ -6,6 +6,7 @@ import { Tenant } from '../types';
 import { useI18n } from '../intl/index';
 import { partyDisplayName } from '../lib/format';
 
+// Used only while the cloud has not been updated for 1.18 (no monitor_* functions): see pages/monitor/MonitorSale.
 // Minimal emergency fallback for when the local register is unreachable.
 // Deliberately out of scope: purchases, receipt printing, product create/edit/delete,
 // per-item discounts, tax, and split payments — just cash-or-credit sales.
@@ -47,6 +48,17 @@ function lineTotal(item: CartLine): number {
   return item.price * item.quantity;
 }
 
+/** The cloud answers at most 1000 rows at a time: read page by page, or products beyond that are never found. */
+async function allRows<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>): Promise<T[]> {
+  const rows: T[] = [];
+  for (;;) {
+    const { data, error } = await page(rows.length, rows.length + 999);
+    if (error || !data?.length) return rows;
+    rows.push(...data);
+    if (data.length < 1000) return rows;
+  }
+}
+
 export default function OnlineSale({ tenant }: { tenant: Tenant }) {
   const { t } = useI18n();
   const [products, setProducts] = useState<OnlineProduct[]>([]);
@@ -66,13 +78,14 @@ export default function OnlineSale({ tenant }: { tenant: Tenant }) {
   useEffect(() => {
     const load = async () => {
       setLoading(true);
-      const [{ data: productsData }, { data: stakeholdersData }, { data: usersData }] = await Promise.all([
-        supabase.from('products').select('global_id, name, barcode, price, package_price, units_per_package, stock, track_inventory, category')
-          .eq('tenant_id', (tenant as any).global_id).is('deleted_at', null),
-        supabase.from('stakeholders').select('global_id, name, type, balance')
-          .eq('tenant_id', (tenant as any).global_id).eq('type', 'customer').is('deleted_at', null),
-        supabase.from('users').select('global_id, name')
-          .eq('tenant_id', (tenant as any).global_id).is('deleted_at', null),
+      const id = (tenant as any).global_id;
+      const [productsData, stakeholdersData, usersData] = await Promise.all([
+        allRows<OnlineProduct>((from, to) => supabase.from('products').select('global_id, name, barcode, price, package_price, units_per_package, stock, track_inventory, category')
+          .eq('tenant_id', id).is('deleted_at', null).order('name').order('global_id').range(from, to)),
+        allRows<OnlineStakeholder>((from, to) => supabase.from('stakeholders').select('global_id, name, type, balance')
+          .eq('tenant_id', id).eq('type', 'customer').is('deleted_at', null).order('name').order('global_id').range(from, to)),
+        allRows<OnlineUser>((from, to) => supabase.from('users').select('global_id, name')
+          .eq('tenant_id', id).is('deleted_at', null).order('name').order('global_id').range(from, to)),
       ]);
 
       setProducts(productsData || []);

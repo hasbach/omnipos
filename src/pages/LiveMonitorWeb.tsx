@@ -8,14 +8,18 @@ import { Tenant } from '../types';
 import { useI18n } from '../intl/index';
 import { formatMoney, formatDateTime, partyDisplayName } from '../lib/format';
 import { MonitorFigures, type Figures } from '../components/MonitorFigures';
-import { normalizeCloudTimestamp } from '../lib/liveMonitorStats';
+import { localMidnight, normalizeCloudTimestamp, summarize } from '../lib/liveMonitorStats';
+import { monitorApi } from '../lib/monitorApi';
 
-export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
+/** `staff`: a user signed in with a PIN. The cloud then answers what their role may see; without it (cloud not
+ *  updated yet) the page reads the tables directly, as before 1.18. */
+export default function LiveMonitorWeb({ tenant, staff }: { tenant: Tenant; staff?: { token: string; onError: (e: unknown) => boolean } }) {
   const { t, lang } = useI18n();
   const [activities, setActivities] = useState<any[]>([]);
   const [stats,setStats]=useState<Figures>();
   const [failed,setFailed]=useState(false);
   const [updated,setUpdated]=useState<string>();
+  const [figures,setFigures]=useState(true);
 
   // Register heartbeat (src/lib/registerHealth.ts): warn when the figures below may be stale because
   // no register has reached the cloud for a while.
@@ -30,6 +34,19 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
       if(document.hidden)return;
       const current=++version;
       try {
+        if(staff){
+          const from=localMidnight(),to=new Date(from);
+          to.setDate(to.getDate()+1);
+          const live=await monitorApi.live(staff.token,from,to);
+          if(current!==version)return;
+          if(live.register)setHeartbeat(live.register);
+          setFigures(live.figures);
+          setActivities(live.feed.map((tx:any)=>({...tx,created_at:normalizeCloudTimestamp(tx.created_at),user_name:tx.user_name||t('web_unknown_user','Unknown')})));
+          if(live.snapshot){setStats(live.snapshot.summary);setUpdated(live.snapshot.updated_at);}
+          else if(live.day){setStats({...summarize(live.day.rows,live.day.flows),accounts:[],day:from.toLocaleDateString('sv-SE')});setUpdated(undefined);}
+          setFailed(false);
+          return;
+        }
         const [register,feed,snapshot]=await Promise.all([
           supabase.from('tenants').select('synced_at,current_version').eq('global_id',tenant.global_id).single(),
           supabase.from('transactions').select('local_id,global_id,type,total_amount,currency,created_at,users(name),stakeholders(name)')
@@ -49,19 +66,19 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
           setStats(daily);setUpdated(undefined);
         }
         setFailed(!!(snapshot.error||register.error||feed.error));
-      }catch{if(current===version)setFailed(true)}
+      }catch(e){if(current===version&&!staff?.onError(e))setFailed(true)}
     };
     void refresh();
-    const timer=setInterval(refresh,30000);
+    const timer=setInterval(refresh,staff?20000:30000);
     let debounce:ReturnType<typeof setTimeout>;
     const schedule=()=>{clearTimeout(debounce);debounce=setTimeout(refresh,750)};
     document.addEventListener('visibilitychange',schedule);
-    const channel=supabase.channel('monitor-'+tenant.global_id)
+    const channel=staff?null:supabase.channel('monitor-'+tenant.global_id)
       .on('postgres_changes',{event:'*',schema:'public',table:'transactions',filter:'tenant_id=eq.'+tenant.global_id},schedule)
       .on('postgres_changes',{event:'*',schema:'public',table:'monitor_snapshot',filter:'tenant_id=eq.'+tenant.global_id},schedule)
       .subscribe();
-    return ()=>{version++;clearInterval(timer);clearTimeout(debounce);document.removeEventListener('visibilitychange',schedule);supabase.removeChannel(channel)};
-  }, [tenant.global_id]);
+    return ()=>{version++;clearInterval(timer);clearTimeout(debounce);document.removeEventListener('visibilitychange',schedule);if(channel)supabase.removeChannel(channel)};
+  }, [tenant.global_id,staff?.token]);
 
   const isOnlineExpired = tenant.email !== 'hasbach' && (tenant.online_license_type !== 'lifetime' && (!tenant.online_license_expiry || new Date(tenant.online_license_expiry) < new Date()));
 
@@ -89,7 +106,7 @@ export default function LiveMonitorWeb({ tenant }: { tenant: Tenant }) {
           <span>{t('web_register_stale', 'The register has not synced since {time}. Figures here may be out of date — check the register PC and its internet connection.').replace('{time}', formatDateTime(regSync.lastAt, lang))}</span>
         </div>
       )}
-      <MonitorFigures data={stats} updated={updated} failed={failed}/>
+      {figures&&<MonitorFigures data={stats} updated={updated} failed={failed}/>}
       {/* Activity Feed */}
       <div className="bg-app-surface border border-app-border rounded-2xl sm:rounded-[40px] overflow-hidden shadow-xl">
         <div className="p-4 sm:p-8 border-b border-app-border flex flex-wrap items-center justify-between gap-2 bg-app-bg/10">

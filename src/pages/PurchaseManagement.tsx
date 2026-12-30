@@ -1,3 +1,5 @@
+import { MonitorScans } from './invoices/MonitorScans';
+import type { MonitorScan } from './invoices/PurchaseScan';
 import { PurchaseQueue, type PendingPurchase } from './invoices/PurchaseQueue';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Plus, Truck } from 'lucide-react';
@@ -43,6 +45,7 @@ export default function PurchaseManagement() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [pending,setPending]=useState<PendingPurchase>();
+  const [scanned,setScanned]=useState<MonitorScan>();
   const [editorId, setEditorId] = useState<number | null>(null);
 
   const [priceRows, setPriceRows] = useState<PriceSuggestionRow[]>([]);
@@ -87,7 +90,7 @@ export default function PurchaseManagement() {
   const totalOutstanding = Math.max(0, totalSpent - totalPaid);
 
   const openDetail = (id: number) => { setDetailId(id); setDetailOpen(true); };
-  const openEditor = (id: number | null) => { setPending(undefined); setEditorId(id); setEditorOpen(true); setDetailOpen(false); };
+  const openEditor = (id: number | null) => { setPending(undefined); setScanned(undefined); setEditorId(id); setEditorOpen(true); setDetailOpen(false); };
 
   const handleMarkReceived = async (id: number) => {
     try {
@@ -206,6 +209,7 @@ export default function PurchaseManagement() {
 
       {can('purchases.edit') && <PurchaseQueue open={editorOpen} suppliers={suppliers}
         resume={row=>{openEditor(null);setPending(row)}}/>}
+      {can('purchases.edit') && <MonitorScans open={editorOpen} onOpen={scan=>{openEditor(null);setScanned(scan)}}/>}
 
       <div className="grid grid-cols-3 gap-3">
         <div className="rounded-[var(--radius-card)] border border-border bg-surface p-4">
@@ -279,6 +283,8 @@ export default function PurchaseManagement() {
         txType="purchase"
         editingId={editorId}
         pending={pending}
+        scanned={scanned}
+        onScanSaved={id=>{void api.post(`/api/monitor-scans/${id}/done`,{}).catch(()=>toast.error(t('msc_failed_load')))}}
         products={products}
         stakeholders={suppliers}
         currencies={currencies}
