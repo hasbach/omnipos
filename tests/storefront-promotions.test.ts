@@ -25,7 +25,7 @@ test('promotions show on the card and per unit on the product page, in the visit
   const page = await get(`/p/${id}`);
   assert.match(page, /Buy 10, get 1 free \(pcs\)/); assert.match(page, /Buy 3, get 1 free \(Pack\)/);
   assert.match(await get('/?lang=ar'), /اشترِ 10 واحصل على 1 مجاناً/);
-  assert.match(await get('/?lang=fr'), /10 achetés, 1 offerts/);
+  assert.match(await get('/?lang=fr'), /10 achetés, 1 offert\(s\)/);
 });
 
 test('one badge without a unit name when every unit has the same offer', async () => {

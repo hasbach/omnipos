@@ -114,6 +114,23 @@ Other items: _(add fixes and ideas here)_
 
 ## Shipped
 
+### 1.18.0 — Monitor for staff, promotions, units between businesses (built 2026-12-30, not released yet)
+
+- **Online monitor:** after the business signs in once on a device, each user picks their name and enters their PIN, as
+  on the register. Permissions come from Roles and are checked in the cloud. Sales carry the user's name.
+- **Make a Sale:** the whole product list (it stopped at 1,000), search by any words or barcode, categories, barcode
+  scan with the phone or tablet camera, units, split payment in several methods and currencies.
+- **Scan supplier invoices from a phone:** the photo is read by the register that has the AI key, reviewed on the
+  phone and waits on the Purchases page. New permission `purchases.scan`.
+- **Statements:** the period difference between opening and closing balance, for customers and suppliers, on A4,
+  receipt, thermal printer and Excel.
+- **Promotions:** buy N, get M free, per product and unit, for the marketplace, the online store or both, with dates.
+- **Units between businesses:** each business chooses the units it sells by; one box of 24 arrives as 24 pieces.
+- **New items:** an item the buyer never had is added on the first order with barcodes, box size, category, cost and
+  price, and stays marked "to check" until someone saves it. The seller's cost is never shared.
+- Cloud migrations, in this order: `2026-12-30a_monitor_staff.sql`, `2026-12-30b_purchase_scans.sql`,
+  `2026-12-30c_promotions_units.sql`. Safe to run twice; 1.17 registers keep working after them.
+
 ### 1.15.0 — Wholesale and supply chain (2026-12-13)
 
 - Connect buyers and suppliers by approval. Share private catalogs with customer pricing and minimum quantities.
