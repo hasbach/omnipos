@@ -35,6 +35,7 @@ export function renderStatusPage(ctx: PageContext, order: any, flags: Record<str
     (local != null && order.local_currency ? ` · <bdi>${html(formatLocalAmount(Number(local), currency))}</bdi>` : '');
   const lines = (order.lines || []).map((line: any) => `<li><strong>${html(String(line.product_name))}</strong> <span>${html(String(line.unit_name))}</span>
 <p>${html(t(lang, 'ordered_qty', { qty: String(line.ordered_qty) }))}${line.confirmed_qty != null ? ' · ' + html(t(lang, 'confirmed_qty', { qty: String(line.confirmed_qty) })) : ''}</p>
+${Number(line.free_qty) > 0 ? `<p class="sf-promo">${html(t(lang, 'plus_free', { n: String(Number(line.free_qty)) }))}</p>` : ''}
 ${line.shortfall_reason ? `<p>${html(t(lang, 'shortfall_' + line.shortfall_reason))}</p>` : ''}
 <p>${money(line.unit_price_usd, line.unit_price_local)} × <bdi>${html(String(accepted ? line.confirmed_qty : line.ordered_qty))}</bdi>&nbsp;— ${money(accepted ? Math.round(Number(line.unit_price_usd) * Number(line.confirmed_qty) * 100) / 100 : line.line_total_usd, accepted ? (line.unit_price_local == null ? null : Math.round(Number(line.unit_price_local) * Number(line.confirmed_qty))) : line.line_total_local)}</p></li>`).join('');
   const statusKey = String(flags.key || '');

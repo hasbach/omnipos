@@ -130,6 +130,12 @@
     return { usd: round2(line.price * line.qty), local: ul === null ? null : Math.round(ul * line.qty) };
   }
 
+  /** Free pieces a promotion adds to this line (the shop confirms them with the order). */
+  function freeOf(line) {
+    var p = cfg.promos && cfg.promos[line.id + ':' + line.unit];
+    return p && !line.unavailable && p[0] > 0 ? Math.floor(line.qty / p[0] + 1e-9) * p[1] : 0;
+  }
+
   function totals() {
     var usd = 0, local = 0, hasLocal = !!(cfg.local && cfg.local.show), count = 0;
     load().lines.forEach(function (line) {
@@ -306,6 +312,7 @@
     info.appendChild(title);
     var unitLocalPrice = unitLocal(line);
     info.appendChild(withMoney(el('span', 'sf-cart-unit', ''), line.name + ' · ' + ui('each'), moneyEl(line.price, unitLocalPrice)));
+    if (freeOf(line)) info.appendChild(el('span', 'sf-promo', ui('plus_free', { n: fmtQty(freeOf(line)) })));
     if (line.unavailable) info.appendChild(el('span', 'sf-cart-warn', ui('unavailable_line')));
     li.appendChild(info);
 
@@ -387,7 +394,7 @@
   // For tests and the checkout (US2): the cart logic without the DOM.
   window.OmniCart = {
     config: cfg, load: load, add: add, setQty: setQty, remove: remove, clear: clear, totals: totals,
-    lineAmounts: lineAmounts, unitLocal: unitLocal, minimumIssues: minimumIssues, qtyError: qtyError,
+    lineAmounts: lineAmounts, unitLocal: unitLocal, freeOf: freeOf, minimumIssues: minimumIssues, qtyError: qtyError,
     fmtUsd: fmtUsd, fmtLocal: fmtLocal, fmtQty: fmtQty, refreshFromPage: refreshFromPage, render: render,
     storageOk: function () { return storageOk; }, MAX_LINES: MAX_LINES, MAX_QTY: MAX_QTY,
   };

@@ -1,14 +1,14 @@
 // Product page (spec 002 US2): photo gallery (main first; scroll-snap, works without JS), title, category,
 // retail price in USD and local currency, units it is sold in, indicative stock, description, contact buttons.
 import { attr, html } from '../escape.js';
-import type { PublicListing } from '../data.js';
+import type { PublicListing, PublicPromotion } from '../data.js';
 import { formatLocal, formatUsd, stockLabel } from '../format.js';
 import type { PageContext } from '../http.js';
 import { t } from '../i18n.js';
 import { contactButtons } from '../contact.js';
 import { summary } from '../seo.js';
 import { imgUrl, type PageMeta } from './layout.js';
-import { canOrder, isMeasuredUnit, orderableUnits } from '../ordering.js';
+import { canOrder, isMeasuredUnit, orderableUnits, promotionTexts } from '../ordering.js';
 
 function gallery(ctx: PageContext, l: PublicListing): string {
   const srcs = l.images.length ? l.images.map(imgUrl) : [`/placeholder.svg?v=${ctx.assetVersion}`];
@@ -58,7 +58,7 @@ ${min ? `<p class="sf-note">${html(t(ctx.lang, 'minimum_note', { min, unit: l.un
 </form>`;
 }
 
-export function renderProduct(ctx: PageContext, l: PublicListing, ordering = false): { meta: PageMeta; body: string } {
+export function renderProduct(ctx: PageContext, l: PublicListing, ordering = false, promotions: PublicPromotion[] = []): { meta: PageMeta; body: string } {
   const { lang, store } = ctx;
   const canonical = `${ctx.canonicalHome}p/${l.listing_id}`;
   const shareUrl = ctx.params.lang ? `${canonical}?lang=${ctx.params.lang}` : canonical;
@@ -74,6 +74,7 @@ ${gallery(ctx, l)}
 <h1>${html(l.title)}</h1>
 ${category}
 <p class="sf-product-price">${priceLine(ctx, l.price, l.price_lbp)}</p>
+${promotionTexts(lang, l, promotions).map((p) => `<p class="sf-promo">${html(p)}</p>`).join('\n')}
 <p class="sf-stock sf-stock-${l.stock_state}">${html(stockLabel(lang, l.stock_state, l.stock))}</p>
 <p class="sf-note">${html(t(lang, 'availability_note'))}</p>
 ${units(ctx, l)}

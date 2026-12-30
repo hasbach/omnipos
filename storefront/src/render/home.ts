@@ -1,14 +1,14 @@
 // Store home (spec 002 US1): identity, search, categories, product grid, pager. Works without JavaScript:
 // search is a GET form, categories and pages are plain links that keep each other's filters.
 import { attr, html } from '../escape.js';
-import type { ListingPage, PublicListing } from '../data.js';
+import type { ListingPage, PublicListing, PublicPromotion } from '../data.js';
 import { formatLocal, formatUsd, stockLabel } from '../format.js';
 import { PAGE_SIZE, type PageContext } from '../http.js';
 import { t } from '../i18n.js';
 import { imgUrl, type PageMeta } from './layout.js';
 import { contactButtons } from '../contact.js';
 import { summary } from '../seo.js';
-import { canOrder, isMeasuredUnit, orderableUnits } from '../ordering.js';
+import { canOrder, isMeasuredUnit, orderableUnits, promotionTexts } from '../ordering.js';
 
 /** 003: "Add" for a listing with one orderable unit and no minimum above 1, otherwise "Choose" (product page).
  *  Outside the card link (no nested controls); hidden until cart.js runs. */
@@ -22,12 +22,13 @@ function cardOrder(ctx: PageContext, l: PublicListing): string {
   return `<a class="sf-button sf-button-secondary sf-add" href="${attr(ctx.link(`/p/${l.listing_id}`))}" hidden data-sf-choose>${html(t(ctx.lang, 'choose_options'))}</a>`;
 }
 
-export function productCard(ctx: PageContext, l: PublicListing, ordering = false): string {
+export function productCard(ctx: PageContext, l: PublicListing, ordering = false, promotions: PublicPromotion[] = []): string {
+  const [promo] = promotionTexts(ctx.lang, l, promotions);
   const local = formatLocal(ctx.store, l.price, l.price_lbp);
   const src = l.images[0] ? imgUrl(l.images[0]) : `/placeholder.svg?v=${ctx.assetVersion}`;
   return `<li><a class="sf-card" href="${attr(ctx.link(`/p/${l.listing_id}`))}">
 <img src="${attr(src)}" alt="" loading="lazy" width="400" height="400">
-<span class="sf-card-body">
+<span class="sf-card-body">${promo ? `\n<span class="sf-promo">${html(promo)}</span>` : ''}
 <span class="sf-card-title">${html(l.title)}</span>
 <span class="sf-price">${html(formatUsd(l.price))}</span>${local ? `\n<span class="sf-local">${html(local)}</span>` : ''}
 <span class="sf-stock sf-stock-${l.stock_state}">${html(stockLabel(ctx.lang, l.stock_state, l.stock))}</span>
@@ -73,7 +74,7 @@ ${page < pages ? `<a class="sf-button sf-button-secondary" href="${href(page + 1
 </nav>`;
 }
 
-export function renderHome(ctx: PageContext, page: ListingPage, ordering = false): { meta: PageMeta; body: string } {
+export function renderHome(ctx: PageContext, page: ListingPage, ordering = false, promotions: PublicPromotion[] = []): { meta: PageMeta; body: string } {
   const { store, lang } = ctx;
   const filtered = !!(ctx.params.category || ctx.params.search);
   const cover = store.cover_path ? `<img class="sf-cover" src="${attr(imgUrl(store.cover_path))}" alt="">` : '';
@@ -87,7 +88,7 @@ ${contactButtons(lang, store, { whatsapp: t(lang, 'wa_store', { store: store.nam
   if (page.rows.length > 0) {
     list = `<p class="sf-count">${html(t(lang, 'products_count', { count: page.total }))}</p>
 <ul class="sf-grid">
-${page.rows.map((l) => productCard(ctx, l, ordering)).join('\n')}
+${page.rows.map((l) => productCard(ctx, l, ordering, promotions)).join('\n')}
 </ul>
 ${pager(ctx, page.total)}`;
   } else if (page.total > 0) {

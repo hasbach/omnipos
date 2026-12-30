@@ -209,3 +209,75 @@ test('what each side can see stays its own', async () => {
   await shop.sync();
   assert.equal((await shop.sql('SELECT COUNT(*) n FROM product_promotions'))[0].n, 0, 'the shop does not receive the wholesaler promotions table');
 });
+
+test('without internet: ordering and receiving are refused with a clear reason and nothing changes; later they go through', async () => {
+  const { order: id } = await order({ 'Cola 330/Box': 1 });
+  await confirm(id);
+  const sent = await ship(id), before = (await mine('Cola can')).stock;
+  const d = await detail(shop, id), m = (await match(id))[d.lines[0].offer], rel = await relation(shop);
+  const lines = { [d.lines[0].offer]: { qty: 1, product: m.product, pieces: m.pieces } }, request = key();
+  cloud.online = false;
+  try {
+    const got = await trade(shop, 'receive', { order: id, revision: d.revision, request, shipment: sent, lines });
+    assert.notEqual(got.status, 200);
+    const asked = await trade(shop, 'submit', { revision: rel.revision, request: key(), lines: { [d.lines[0].offer]: { qty: 1, price: 14.4 } } });
+    assert.notEqual(asked.status, 200);
+    assert.equal((await mine('Cola can')).stock, before);
+    // The shop keeps selling.
+    const own = await mine('Cola can');
+    await shop.ok('POST', '/api/transactions', { type: 'sale', items: [{ id: own.id, quantity: 1 }], currency: 'USD', exchange_rate: 1, payments: [{ method: 'cash', amount: own.price, currency: 'USD', exchange_rate: 1 }] });
+  } finally { cloud.online = true; }
+  const again = await trade(shop, 'receive', { order: id, revision: d.revision, request, shipment: sent, lines });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  await trade(shop, 'receive', { order: id, revision: d.revision, request, shipment: sent, lines }); // a second press
+  assert.equal((await mine('Cola can')).stock, before - 1 + 24, 'received once');
+});
+
+test('two tills of the shop: an item added by one till\'s order is one product on both, with its stock and box size', async () => {
+  await whole.ok('POST', '/api/settings', { b2b_share_details: '1' });
+  const p = await whole.ok('POST', '/api/products', { name: 'Tissue', barcodes: ['5285001'], unit: 'pcs', price: 1, price_wholesale: 0.5, cost: 0.3, stock: 600, units: [{ name: 'Box', factor: 30, price: 28, price_wholesale: 15, barcode: '5285030' }] });
+  await whole.ok('PUT', `/api/commerce/stores/${store}/listings/${p.id}`, { published: true });
+  await whole.sync();
+  const { order: id, added } = await order({ 'Tissue/Box': 2 });
+  assert.deepEqual(added, ['Tissue']);
+  await confirm(id); await receive(id, await ship(id));
+  await shop.sync();
+  const second = await startRegister(cloud.url, 'shop@example.com', 'pass-1234');
+  try {
+    await second.sync();
+    const rows = await second.sql("SELECT id,stock,barcode,needs_review FROM products WHERE name='Tissue' AND deleted_at IS NULL");
+    assert.deepEqual(rows.map((r) => [r.stock, r.barcode, r.needs_review]), [[60, '5285001', 1]]);
+    assert.deepEqual((await second.sql('SELECT name,factor FROM product_units WHERE product_id=?', rows[0].id)), [{ name: 'Box', factor: 30 }]);
+    // Checked on the second till, seen as checked on the first; and the second till knows the item for the next order.
+    await second.ok('PUT', `/api/products/${rows[0].id}`, { name: 'Tissue soft', barcodes: ['5285001'], unit: 'pcs', price: 0.9, cost: 0.5, stock: 60, units: (await second.sql('SELECT id,name,factor,price,barcode FROM product_units WHERE product_id=?', rows[0].id)) });
+    await second.sync(); await shop.sync();
+    const first = await mine('Tissue soft');
+    assert.deepEqual([first?.price, !!first?.needs_review], [0.9, false]);
+    const again = await order({ 'Tissue/Box': 1 });
+    const found = Object.values(await second.ok('POST', '/api/commerce/match', { id: link, lines: (await detail(second, again.order)).lines })) as any[];
+    assert.deepEqual(found.map((x) => [x.name, x.pieces, x.sure]), [['Tissue soft', 30, true]]);
+  } finally { await second.close(); }
+});
+
+test('promotions have permissions and stay in their own business', async () => {
+  await shop.ok('POST', '/api/users', { name: 'Cash Ier', pin: '7391', role: 'cashier' });
+  const [cashier] = await shop.sql("SELECT id FROM users WHERE name='Cash Ier'");
+  assert.equal((await shop.api('POST', '/api/commerce/promotions', { product_id: 1, buy_qty: 1, free_qty: 1 }, cashier.id)).status, 403);
+  const [promo] = await whole.sql('SELECT id FROM product_promotions WHERE deleted_at IS NULL');
+  assert.equal((await shop.api('DELETE', `/api/commerce/promotions/${promo.id}`)).status, 404);
+  for (const bad of [{ buy_qty: 0, free_qty: 1 }, { buy_qty: 1.5, free_qty: 1 }, { buy_qty: 10, free_qty: -1 }, { buy_qty: 10, free_qty: 1, starts_at: '2026-12-31', ends_at: '2026-12-30' }]) {
+    const r = await whole.api('POST', '/api/commerce/promotions', { product_id: (await theirs('Cola 330')).id, ...bad });
+    assert.deepEqual([r.status, r.body.code], [400, 'PROMO_INVALID'], JSON.stringify(bad));
+  }
+  // Ended and switched-off promotions disappear from the marketplace.
+  const cola = (await theirs('Cola 330')).id, [row] = await whole.sql('SELECT * FROM product_promotions WHERE product_id=? AND deleted_at IS NULL', cola);
+  const save = (extra: any) => whole.ok('POST', '/api/commerce/promotions', { id: row.id, product_id: cola, unit_scope: 'unit', uom_id: row.uom_id, buy_qty: 10, free_qty: 1, channel: 'b2b', ...extra });
+  const shown = async () => { await whole.sync(); return !!(await catalog(shop, 'cola')).find((o) => o.unit === 'Box')!.promo; };
+  assert.equal(await shown(), true);
+  await save({ active: false }); assert.equal(await shown(), false);
+  await save({ starts_at: '2020-01-01', ends_at: '2020-02-01' }); assert.equal(await shown(), false);
+  await save({ starts_at: '2099-01-01' }); assert.equal(await shown(), false);
+  await save({ channel: 'store' }); assert.equal(await shown(), false);
+  await save({}); assert.equal(await shown(), true);
+  await whole.ok('DELETE', `/api/commerce/promotions/${row.id}`); assert.equal(await shown(), false);
+});

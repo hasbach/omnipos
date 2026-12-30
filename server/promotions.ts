@@ -38,10 +38,11 @@ export function savePromotion(tenantId: number, userId: number | null, body: any
   const starts = instant(body.starts_at, 'starts_at'), ends = instant(body.ends_at, 'ends_at');
   if (starts && ends && starts >= ends) throw fail('The end must be after the start.', 'ends_at');
   const active = body.active === false || body.active === 0 ? 0 : 1;
+  // last_synced_at is cleared so that a change made in the same second as the last sync still goes up.
   const values = [product.id, scope, uomId, buy, free, channel, starts, ends, active];
   let id = Number(body.id) || 0;
   if (id) {
-    const done = db.prepare(`UPDATE product_promotions SET product_id=?, unit_scope=?, uom_id=?, buy_qty=?, free_qty=?, channel=?, starts_at=?, ends_at=?, active=?
+    const done = db.prepare(`UPDATE product_promotions SET product_id=?, unit_scope=?, uom_id=?, buy_qty=?, free_qty=?, channel=?, starts_at=?, ends_at=?, active=?, last_synced_at=NULL
       WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`).run(...values, id, tenantId);
     if (!done.changes) throw new ValidationError('Promotion not found.', 404, { code: 'PROMO_NOT_FOUND' });
   } else {
@@ -53,7 +54,7 @@ export function savePromotion(tenantId: number, userId: number | null, body: any
 }
 
 export function deletePromotion(tenantId: number, userId: number | null, id: number) {
-  const done = db.prepare('UPDATE product_promotions SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL').run(id, tenantId);
+  const done = db.prepare('UPDATE product_promotions SET deleted_at = CURRENT_TIMESTAMP, last_synced_at = NULL WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL').run(id, tenantId);
   if (!done.changes) throw new ValidationError('Promotion not found.', 404, { code: 'PROMO_NOT_FOUND' });
   logAction(tenantId, userId, 'promotion_deleted', JSON.stringify({ id }));
   return { ok: true };

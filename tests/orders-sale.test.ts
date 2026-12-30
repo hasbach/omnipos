@@ -191,3 +191,20 @@ test('invalid order types and dry-run validation failures never contact cloud', 
   const result = await request('POST', '/api/transactions', cart({ order_global_id: gid('orders', orderId), items: [{ id: product, quantity: 101 }] }));
   assert.equal(result.body.code, 'INSUFFICIENT_STOCK'); noSale(); assert.equal(calls.length, 0);
 });
+test('free pieces of an online order: in the draft at price 0, allowed for a cashier up to the promised number, not above', async () => {
+  app.db.prepare("UPDATE order_lines SET promo_buy = 2, promo_free = 1, free_qty = 1 WHERE order_id = ?").run(orderId);
+  app.db.prepare("UPDATE products SET min_price = 4, cost = 3 WHERE id = ?").run(product);
+  app.db.prepare("INSERT OR REPLACE INTO settings (tenant_id, key, value) VALUES (?, 'allow_below_cost', '0'), (?, 'enforce_min_price', '1')").run(tenant, tenant);
+  const draft = await request('GET', '/api/orders/' + orderId + '/sale-draft');
+  assert.deepEqual(draft.body.lines, [{ product_id: product, uom_id: null, quantity: 2, unit_price: 5 }, { product_id: product, uom_id: null, quantity: 1, unit_price: 0, free: true }]);
+  const cashier = Number(app.db.prepare("INSERT INTO users (tenant_id, name, role) VALUES (?, 'Cashier', 'cashier')").run(tenant).lastInsertRowid);
+  const items = (free: number) => [{ id: product, quantity: 2, unit_price: 5 }, { id: product, quantity: free, unit_price: 0 }];
+  const over = await request('POST', '/api/transactions', cart({ items: items(2), order_global_id: gid('orders', orderId) }), cashier);
+  assert.notEqual(over.status, 200); noSale();
+  // The same free line without the order behind it is an ordinary discount: refused.
+  assert.notEqual((await request('POST', '/api/transactions', cart({ items: items(1) }), cashier)).status, 200); noSale();
+  const sale = await request('POST', '/api/transactions', cart({ items: items(1), order_global_id: gid('orders', orderId) }), cashier);
+  assert.equal(sale.status, 200, JSON.stringify(sale.body));
+  assert.equal(one('SELECT total_amount FROM transactions WHERE id = ?', sale.body.id).total_amount, 10);
+  assert.equal(one('SELECT stock FROM products WHERE id = ?', product).stock, 97);
+});

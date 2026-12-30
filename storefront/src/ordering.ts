@@ -1,7 +1,7 @@
 // Ordering on the storefront (spec 003, Slice 1 — WhatsApp order). Everything here is store- or listing-level
 // data, identical for every visitor of a URL, so pages stay cacheable (research R1). The cart itself lives in
 // the visitor's browser (public/cart.js).
-import type { PublicListing, PublicStore } from './data.js';
+import type { PublicListing, PublicPromotion, PublicStore } from './data.js';
 import { whatsappDigits } from './phone.js';
 import { LANGS, type Lang } from './router.js';
 import { t } from './i18n.js';
@@ -25,6 +25,17 @@ export function canOrder(l: PublicListing): boolean {
   return l.stock_state !== 'out_of_stock' && orderableUnits(l).length > 0;
 }
 
+/** The promotions of one listing as short texts: one text when every unit has the same offer. */
+export function promotionTexts(lang: Lang, l: PublicListing, promotions: PublicPromotion[]): string[] {
+  const mine = promotions.filter((p) => p.listing_id === l.listing_id);
+  if (!mine.length) return [];
+  const units = [{ key: 'base', name: l.unit }, ...l.units.map((u) => ({ key: u.unit_id, name: u.name }))].filter((u) => u.key !== 'base' || l.base_orderable || !l.units.length);
+  const line = (p: PublicPromotion) => t(lang, 'promo_line', { buy: p.buy_qty, free: p.free_qty });
+  const same = units.every((u) => mine.some((p) => p.unit === u.key && line(p) === line(mine[0])));
+  if (same) return [line(mine[0])];
+  return units.flatMap((u) => mine.filter((p) => p.unit === u.key).map((p) => `${line(p)} (${u.name})`));
+}
+
 // Base units sold by measure: quantities may have up to 3 decimals (research R10).
 const MEASURED = new Set([
   'kg', 'kgs', 'kilo', 'kilos', 'kilogram', 'kilograms', 'kilogramme', 'g', 'gr', 'gram', 'grams', 'gramme',
@@ -39,6 +50,7 @@ export function isMeasuredUnit(name: string | null | undefined): boolean {
 export const UI_KEYS = [
   'added_to_cart', 'cart_limit_lines', 'cart_limit_qty', 'invalid_quantity', 'minimum_qty', 'unavailable_line',
   'remove', 'increase', 'decrease', 'total', 'quantity', 'each',
+  'plus_free',
   // checkout (cart page)
   'amount_to_minimum', 'minimum_blocks', 'order_too_long', 'field_required', 'invalid_phone',
 ] as const;
@@ -53,7 +65,7 @@ export const ORDER_UI_KEYS = [
 
 /** Strings of the WhatsApp message (store language — the shop reads it). */
 export const MSG_KEYS = [
-  'msg_new_order', 'msg_total', 'msg_pickup', 'msg_delivery', 'msg_name', 'msg_phone', 'msg_note', 'msg_prices_confirmed',
+  'msg_new_order', 'msg_total', 'msg_pickup', 'msg_delivery', 'msg_name', 'msg_phone', 'msg_note', 'msg_prices_confirmed', 'plus_free',
 ] as const;
 
 export interface OrderPayload {
@@ -71,6 +83,8 @@ export interface OrderPayload {
   pickup: { on: boolean; note: string };
   delivery: { on: boolean; note: string };
   minOrderUsd: number | null;
+  /** Cart page: "<listing>:<unit>" → [buy, free]. */
+  promos?: Record<string, [number, number]>;
   ui: Record<string, string>;
   msg: Record<string, string>;
 }
@@ -84,6 +98,7 @@ export interface PayloadInput {
   link: (path: string) => string;
   assetVersion: string;
   gatewayKey?: string;
+  promotions?: PublicPromotion[];
 }
 
 export function orderPayload(i: PayloadInput): OrderPayload {
@@ -108,6 +123,7 @@ export function orderPayload(i: PayloadInput): OrderPayload {
     pickup: { on: store.pickup_enabled, note: store.pickup_note },
     delivery: { on: store.delivery_enabled, note: store.delivery_note },
     minOrderUsd: store.min_order_usd,
+    ...(i.promotions?.length ? { promos: Object.fromEntries(i.promotions.map((p) => [`${p.listing_id}:${p.unit}`, [p.buy_qty, p.free_qty] as [number, number]])) } : {}),
     ui: Object.fromEntries([...UI_KEYS, ...(online ? ORDER_UI_KEYS : [])].map((k) => [k, t(lang, k)])),
     msg: Object.fromEntries(MSG_KEYS.map((k) => [k, t(storeLang, k)])),
   };

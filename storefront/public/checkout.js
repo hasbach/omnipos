@@ -63,7 +63,7 @@
 
   function buildMessage(v) {
     var lines = C.load().lines.filter(function (l) { return !l.unavailable; }).map(function (l) {
-      return C.fmtQty(l.qty) + ' × ' + l.title + ' (' + l.name + ') — ' + C.fmtUsd(C.lineAmounts(l).usd);
+      return C.fmtQty(l.qty) + ' × ' + l.title + ' (' + l.name + ')' + (C.freeOf(l) ? ' ' + msg('plus_free', { n: C.fmtQty(C.freeOf(l)) }) : '') + ' — ' + C.fmtUsd(C.lineAmounts(l).usd);
     });
     var t = C.totals();
     var total = C.fmtUsd(t.usd) + (t.local === null ? '' : ' · ' + C.fmtLocal(t.local));
