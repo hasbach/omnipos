@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Banknote, Camera, CheckCircle2, ChevronDown, CreditCard, Loader2, Minus, Plus, RefreshCw, ShoppingCart, Split, Trash2, User, UserCheck, X } from 'lucide-react';
+import { Banknote, Camera, CheckCircle2, ChevronDown, CreditCard, Gift, Loader2, Minus, Plus, RefreshCw, ShoppingCart, Split, Trash2, User, UserCheck, X } from 'lucide-react';
 import { Combobox, SearchInput } from '../../components/ui';
 import BarcodeCamera, { type ScanAnswer } from '../../components/BarcodeCamera';
 import { useI18n } from '../../intl/index';
 import { formatMoney, partyDisplayName, WALK_IN_CUSTOMER_NAME } from '../../lib/format';
 import { catalogCategories, findByCode, searchCatalog } from '../../lib/catalogSearch';
-import { lineAmount, payRate, planPayments, saleLevel, saleTotal, type PayLine, type PayMethod, type SaleLine } from '../../lib/monitorSale';
+import { lineAmount, lineGift, payRate, productDeal, planPayments, saleLevel, saleTotal, type PayLine, type PayMethod, type SaleLine } from '../../lib/monitorSale';
 import { monitorApi, MonitorError, type MonitorProduct, type MonitorSetup } from '../../lib/monitorApi';
 
 const USD = { code: 'USD', symbol: '$' };
@@ -68,8 +68,9 @@ export default function MonitorSale({ token, setup, catalog, onError, reloadSetu
   const setUnit = (l: SaleLine, unit: string | null) => setCart((c) => {
     const target = c.find((x) => same(x, l.product.id, unit) && !same(x, l.product.id, l.unit));
     if (target) return c.filter((x) => !same(x, l.product.id, l.unit)).map((x) => (x === target ? { ...x, quantity: x.quantity + l.quantity } : x));
-    return c.map((x) => (same(x, l.product.id, l.unit) ? { ...x, unit } : x));
+    return c.map((x) => (same(x, l.product.id, l.unit) ? { ...x, unit, gift: null } : x));
   });
+  const setGift = (l: SaleLine, gift: number | null) => { setError(''); setCart((c) => c.map((x) => (same(x, l.product.id, l.unit) ? { ...x, gift } : x))); };
   const scanned = (code: string): ScanAnswer => {
     const hit = findByCode(products, code);
     if (!hit) return { ok: false, text: t('mon_code_unknown', 'No product has the barcode {code}').replace('{code}', code) };
@@ -87,7 +88,7 @@ export default function MonitorSale({ token, setup, catalog, onError, reloadSetu
     try {
       const r = await monitorApi.sale(token, {
         key: saleKey.current, customer: customer || null, total, payments: plan.payments,
-        items: lines.map((l) => ({ product: l.product.id, unit: l.unit, quantity: l.quantity })),
+        items: lines.map((l) => ({ product: l.product.id, unit: l.unit, quantity: l.quantity, free: lineGift(l)?.quantity || undefined })),
       });
       if (r.id) {
         setDone({ number: r.number!, total: r.total!, change: plan.change });
@@ -108,9 +109,10 @@ export default function MonitorSale({ token, setup, catalog, onError, reloadSetu
         unit: t('mon_err_unit', 'The unit of {name} changed. Choose it again.').replace('{name}', name || ''),
         min_price: t('mon_err_min', '{name} is below its minimum price.').replace('{name}', name || ''),
         below_cost: t('mon_err_cost', '{name} would be sold below its cost.').replace('{name}', name || ''),
+        promo: t('err_promo_changed', 'The promotion of a free item changed. Check the sale and press again.'),
         customer: t('mon_err_customer', 'This customer no longer exists.'),
       };
-      if (r.error === 'price' || r.error === 'product' || r.error === 'unit' || r.error === 'customer') { catalog.reload(); void reloadSetup(); }
+      if (r.error === 'price' || r.error === 'promo' || r.error === 'product' || r.error === 'unit' || r.error === 'customer') { catalog.reload(); void reloadSetup(); }
       setError(text[r.error || ''] || t('web_failed_to_record_sale', 'Failed to record sale'));
     } catch (e) {
       // The key stays the same, so pressing again after a lost connection never records the sale twice.
@@ -173,12 +175,14 @@ export default function MonitorSale({ token, setup, catalog, onError, reloadSetu
         {!catalog.loading && !found.length && <p className="rounded-2xl border border-app-border bg-app-surface p-10 text-center text-sm text-text-3">{t('web_no_products_found', 'No products found')}</p>}
         <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4" data-testid="products">
           {found.slice(0, shown).map((p) => {
+            const deal = productDeal(p);
             const inCart = lines.filter((l) => l.product.id === p.id).reduce((n, l) => n + l.quantity, 0);
             return (
               <li key={p.id} className={`relative flex min-w-0 flex-col rounded-2xl border bg-app-surface ${inCart ? 'border-app-ink' : 'border-app-border'}`}>
                 <button type="button" onClick={() => add(p, null)} className="flex flex-1 flex-col gap-1 p-3 text-start cursor-pointer">
                   <span className="line-clamp-2 min-h-10 text-sm font-bold leading-5">{p.name}</span>
                   <span className="num text-base font-bold">{usd(lineAmount({ product: p, unit: null, quantity: 1 }, level))}</span>
+                  {deal && <span className="num text-xs font-bold text-success">{deal.buy} + {deal.free} {t('promo_free_goods', 'Free')} · {deal.unit}</span>}
                   <span className={`text-xs ${p.track && Number(p.stock) <= 0 ? 'font-bold text-danger' : 'text-text-3'}`}>
                     {p.track ? t('mon_stock', 'Stock {n}').replace('{n}', String(Math.round(Number(p.stock || 0) * 1000) / 1000)) : p.category || ' '}</span>
                 </button>
@@ -226,6 +230,18 @@ export default function MonitorSale({ token, setup, catalog, onError, reloadSetu
                     </select><ChevronDown size={14} className="pointer-events-none absolute end-2 top-3 text-text-3" /></div>}
                   <button type="button" onClick={() => setQuantity(l, 0)} aria-label={t('mon_remove', 'Remove {name}').replace('{name}', l.product.name)} className="ms-auto flex h-10 w-10 items-center justify-center rounded-xl text-danger hover:bg-danger-soft cursor-pointer"><Trash2 size={16} /></button>
                 </div>
+                {(() => {
+                  const gift = lineGift(l);
+                  if (!gift) return null;
+                  if (!gift.quantity) return <button type="button" onClick={() => setGift(l, null)} className="flex h-9 items-center gap-1.5 text-xs font-bold text-success underline cursor-pointer"><Gift size={14} /> {t('promo_put_back', 'Add {n} free').replace('{n}', String(gift.earned))}</button>;
+                  const unit = l.product.units.find((u) => u.id === l.unit);
+                  return <div data-testid="gift" className="flex items-center gap-2 rounded-xl bg-success-soft py-1 ps-3 text-sm">
+                    <Gift size={15} className="shrink-0 text-success" />
+                    <span className="min-w-0 flex-1"><strong className="num">+{gift.quantity} {unit?.name || l.product.unit}</strong> {t('promo_free_goods', 'Free')}<span className="block text-xs text-text-2">{t('promo_line', 'Buy {buy}, get {free} free').replace('{buy}', String(gift.buy)).replace('{free}', String(gift.free))}</span></span>
+                    <span className="num font-bold">{usd(0)}</span>
+                    <button type="button" onClick={() => setGift(l, 0)} aria-label={t('promo_remove', "Don't give the free items")} className="flex h-10 w-10 items-center justify-center text-danger cursor-pointer"><X size={15} /></button>
+                  </div>;
+                })()}
               </li>))}
           </ul>
 

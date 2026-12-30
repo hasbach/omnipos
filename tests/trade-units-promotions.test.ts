@@ -259,6 +259,41 @@ test('two tills of the shop: an item added by one till\'s order is one product o
   } finally { await second.close(); }
 });
 
+test('a register-only promotion: used on sales here, unknown online, and the free line reaches the cloud and the second till', async () => {
+  const p = await whole.ok('POST', '/api/products', { name: 'Soap', barcodes: ['5286001'], unit: 'pcs', price: 2, price_wholesale: 1, cost: 0.5, stock: 100 });
+  await whole.ok('PUT', `/api/commerce/stores/${store}/listings/${p.id}`, { published: true });
+  const save = (body: any) => whole.ok('POST', '/api/commerce/promotions', { product_id: p.id, buy_qty: 10, free_qty: 1, ...body });
+  const { id } = await save({ channel: 'none', at_register: true });
+  await whole.sync();
+  assert.equal((await catalog(shop, 'soap'))[0].promo, undefined, 'customers don\'t see it');
+  const plain = await detail(whole, (await order({ 'Soap/pcs': 10 })).order);
+  assert.deepEqual(plain.lines.map((l: any) => [l.ordered, Number(l.price)]), [[10, 1]], 'and an online order gets nothing free');
+  await new Promise((r) => setTimeout(r, 1500)); // a change in the same second as the last sync waits for the next change
+  const sale = await whole.ok('POST', '/api/transactions', { items: [{ id: p.id, quantity: 10 }, { id: p.id, quantity: 1, promo: true }], currency: 'USD', exchange_rate: 1, payments: [{ amount: 20, method: 'cash', currency: 'USD', exchange_rate: 1 }] });
+  await whole.sync();
+  const rows = await cloud.cloud.q("select i.quantity,i.unit_price,i.promo_buy,i.promo_free from transaction_items i join products p on p.global_id=i.product_id where p.name='Soap' and i.quantity<=10 order by i.quantity desc");
+  assert.deepEqual(rows.map((r: any) => [r.quantity, r.unit_price, r.promo_buy, r.promo_free].map((v) => v === null ? null : Number(v))), [[10, 2, null, null], [1, 0, 10, 1]]);
+  const second = await startRegister(cloud.url, 'whole@example.com', 'pass-1234');
+  try {
+    await second.sync();
+    const [mineToo] = (await second.ok('GET', '/api/products')).filter((x: any) => x.name === 'Soap');
+    assert.deepEqual([mineToo.stock, mineToo.promos?.map((x: any) => [x.buy, x.free])], [89, [[10, 1]]]);
+    assert.deepEqual((await second.sql('SELECT quantity,promo_buy FROM transaction_items WHERE product_id=? ORDER BY id', mineToo.id)).map((r) => [r.quantity, r.promo_buy]), [[10, null], [1, 10]]);
+    // Switched off on the second till: the first one stops giving it after the next sync.
+    await new Promise((r) => setTimeout(r, 1500));
+    const [row] = await second.ok('GET', `/api/commerce/promotions?product_id=${mineToo.id}`);
+    await second.ok('POST', '/api/commerce/promotions', { id: row.id, product_id: mineToo.id, buy_qty: 10, free_qty: 1, channel: 'none', at_register: true, active: false });
+    await second.sync(); await whole.sync();
+    assert.equal((await whole.ok('GET', '/api/products')).find((x: any) => x.id === p.id).promos, undefined);
+  } finally { await second.close(); }
+  // Online only: the other way round.
+  await save({ id, channel: 'b2b', at_register: false }); await whole.sync();
+  assert.deepEqual((await catalog(shop, 'soap'))[0].promo, { buy: 10, free: 1, ends: null });
+  assert.equal((await whole.api('POST', '/api/transactions', { items: [{ id: p.id, quantity: 10 }, { id: p.id, quantity: 1, promo: true }], currency: 'USD', exchange_rate: 1, payments: [] })).body.code, 'PROMO_CHANGED');
+  assert.ok(sale.id);
+  await whole.ok('DELETE', `/api/commerce/promotions/${id}`);
+});
+
 test('promotions have permissions and stay in their own business', async () => {
   await shop.ok('POST', '/api/users', { name: 'Cash Ier', pin: '7391', role: 'cashier' });
   const [cashier] = await shop.sql("SELECT id FROM users WHERE name='Cash Ier'");

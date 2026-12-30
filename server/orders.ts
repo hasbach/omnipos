@@ -89,11 +89,12 @@ export function setupOrderRoutes(app: any, authenticate: any, broadcast: Functio
         .get(tenantId, line.product_id, line.unit_key) as any;
       const removed = line.unit_key !== 'base' && !unit;
       if (removed) converted.push({ line_no: line.line_no, reason: 'unit_removed' });
-      lines.push({ product_id: line.product_id, uom_id: unit?.id ?? null,
-        quantity: line.confirmed_qty * (removed ? line.unit_factor : 1),
-        unit_price: line.unit_price_usd / (removed ? line.unit_factor : 1) });
-      if (line.free_qty > 0) lines.push({ product_id: line.product_id, uom_id: unit?.id ?? null, free: true,
-        quantity: line.free_qty * (removed ? line.unit_factor : 1), unit_price: 0 });
+      const per = removed ? line.unit_factor : 1;
+      // The free pieces the customer was promised: they are worked out again when the quantity sold changes.
+      const promo = line.free_qty > 0 && line.promo_buy > 0
+        ? { buy: line.promo_buy * per, free: line.promo_free * per, most: line.free_qty * per } : undefined;
+      lines.push({ product_id: line.product_id, uom_id: unit?.id ?? null, quantity: line.confirmed_qty * per,
+        unit_price: line.unit_price_usd / per, ...(promo && { promo }) });
     }
     const digits = whatsappDigits(order.customer_phone);
     const customers = db.prepare("SELECT id, name, phone FROM stakeholders WHERE tenant_id = ? AND type = 'customer' AND deleted_at IS NULL ORDER BY id")

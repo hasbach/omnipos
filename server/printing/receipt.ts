@@ -14,6 +14,9 @@ interface ReceiptItem {
   uom_name?: string | null;
   uom_factor?: number | null;
   uom_qty?: number | null;
+  // A free line of a promotion (price 0).
+  promo_buy?: number | null;
+  promo_free?: number | null;
   discount?: { type: 'percentage' | 'fixed'; value: number };
   // Bundle snapshot: the component rows of one sold bundle share bundle_line and print as ONE line.
   discount_type?: string | null;
@@ -172,6 +175,7 @@ export function buildReceiptBuffer(opts: {
       qty = item.uom_qty ?? item.quantity / (item.uom_factor || 1);
     }
     p.itemLine(name, qty, lineTotal);
+    if (item.promo_buy) p.text(`  ${labels.promo.replace('{buy}', fmtQty(item.promo_buy)).replace('{free}', fmtQty(item.promo_free || 0))}`).feed(1);
     if (item.discount && item.discount.value > 0) {
       const disc = `-${discountText(item.discount)}`;
       p.text(`  ${labels.discount}: ${disc}`).feed(1);

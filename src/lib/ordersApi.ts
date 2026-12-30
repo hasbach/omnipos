@@ -82,7 +82,7 @@ export interface OrderSaleDraft {
   order_global_id: string;
   number: string;
   stakeholder_id: number;
-  lines: { product_id: number; uom_id: number | null; quantity: number; unit_price: number; free?: boolean }[];
+  lines: { product_id: number; uom_id: number | null; quantity: number; unit_price: number; promo?: { buy: number; free: number; most: number } }[];
   skipped: { line_no: number; product_name: string; reason: string }[];
   converted: { line_no: number; reason: string }[];
 }

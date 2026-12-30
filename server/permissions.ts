@@ -238,11 +238,12 @@ export const ROUTE_RULES: RouteRule[] = [
       if (type === 'sale') {
         // The back-office invoice editor (source 'backoffice') is invoice editing, whatever the lines hold.
         if (body.source === 'backoffice') return typeof body.order_global_id === 'string' ? { allOf: ['invoices.edit', 'orders.view'] } : 'invoices.edit';
-        // The POS only puts a finite `unit_price` on a cart line when the cashier overrode it.
+        // The POS only puts a finite `unit_price` on a cart line when the cashier overrode it. A free line of a
+        // promotion (promo: true) isn't an override: the sale itself accepts it at price 0 or refuses it.
         const orderPrices = typeof body.order_global_id === 'string'
           ? orderPricedItems(req.session.tenantId, body.order_global_id, body.items) : new Map();
         const overridesPrice = Array.isArray(body.items) &&
-          body.items.some((it: any, index: number) => !orderPrices.has(index) && it && it.unit_price != null && Number.isFinite(Number(it.unit_price)));
+          body.items.some((it: any, index: number) => !orderPrices.has(index) && it && it.promo !== true && it.unit_price != null && Number.isFinite(Number(it.unit_price)));
         const needs: Need[] = [];
         if (typeof body.order_global_id === 'string') needs.push('orders.view');
         if (overridesPrice) needs.push('pos.price_override');

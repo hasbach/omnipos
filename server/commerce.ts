@@ -814,7 +814,7 @@ async function blockedPhoneRpc(tenantId: number, storeId: number, action: 'list'
   return { ok: true };
 }
 
-export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (tenant:number,ids:number[])=>void = ()=>{}) {
+export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (tenant:number,ids:number[]|null)=>void = ()=>{}) {
   app.get('/api/commerce/status', authenticate, (req: any, res: any) => {
     res.json(commerceStatus(req.session.tenantId));
   });
@@ -960,8 +960,8 @@ export function setupCommerceRoutes(app: any, authenticate: any, stockChanged: (
   }));
 
   app.get('/api/commerce/promotions', authenticate, handle((t, _u, req) => listPromotions(t, req.query.product_id ? id(req.query.product_id) : undefined)));
-  app.post('/api/commerce/promotions', authenticate, handle((t, u, req) => savePromotion(t, u, req.body)));
-  app.delete('/api/commerce/promotions/:id', authenticate, handle((t, u, req) => deletePromotion(t, u, id(req.params.id))));
+  app.post('/api/commerce/promotions', authenticate, handle((t, u, req) => { const r = savePromotion(t, u, req.body); stockChanged(t, null); return r; }));
+  app.delete('/api/commerce/promotions/:id', authenticate, handle((t, u, req) => { const r = deletePromotion(t, u, id(req.params.id)); stockChanged(t, null); return r; }));
 
   app.post('/api/commerce/catalog', authenticate, handle(async (tenantId, userId, req) => {
     const { cmd, payload } = req.body ?? {};

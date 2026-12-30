@@ -9,9 +9,9 @@ import type { Product } from '../../types';
 
 export interface Promotion {
   id: number; product_id: number; product_name: string; base_unit: string; unit_scope: 'any' | 'base' | 'unit'; uom_id: number | null; unit_name: string | null;
-  buy_qty: number; free_qty: number; channel: 'all' | 'b2b' | 'store'; starts_at: string | null; ends_at: string | null; active: number;
+  buy_qty: number; free_qty: number; channel: 'all' | 'b2b' | 'store' | 'none'; at_register: number; starts_at: string | null; ends_at: string | null; active: number;
 }
-type Draft = { id?: number; product_id: number | null; unit: string; buy_qty: number; free_qty: number; channel: Promotion['channel']; from: string; to: string; active: boolean };
+type Draft = { id?: number; product_id: number | null; unit: string; buy_qty: number; free_qty: number; channel: Promotion['channel']; at_register: boolean; from: string; to: string; active: boolean };
 
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('sv-SE') : '');
 /** Last day included: the end is stored as the start of the next day. */
@@ -44,16 +44,17 @@ export function Promotions({ productId }: { productId?: number }) {
 
   const byId = useMemo(() => new Map(products.map((x) => [x.id, x])), [products]);
   const chosen = draft?.product_id ? byId.get(draft.product_id) : undefined;
-  const fresh = (): Draft => ({ product_id: productId ?? null, unit: 'any', buy_qty: 10, free_qty: 1, channel: 'all', from: '', to: '', active: true });
+  const fresh = (): Draft => ({ product_id: productId ?? null, unit: 'any', buy_qty: 10, free_qty: 1, channel: 'all', at_register: true, from: '', to: '', active: true });
 
   const save = async () => {
     if (!draft) return;
     if (!draft.product_id) { toast.error(p('need_product')); return; }
+    if (draft.channel === 'none' && !draft.at_register) { toast.error(p('need_place')); return; }
     setBusy(true);
     try {
       await api.post('/api/commerce/promotions', {
         id: draft.id, product_id: draft.product_id, unit_scope: draft.unit === 'any' || draft.unit === 'base' ? draft.unit : 'unit', uom_id: Number(draft.unit) || null,
-        buy_qty: draft.buy_qty, free_qty: draft.free_qty, channel: draft.channel, starts_at: start(draft.from), ends_at: start(draft.to, 1), active: draft.active,
+        buy_qty: draft.buy_qty, free_qty: draft.free_qty, channel: draft.channel, at_register: draft.at_register, starts_at: start(draft.from), ends_at: start(draft.to, 1), active: draft.active,
       });
       toast.success(p('saved'));
       setDraft(null);
@@ -88,10 +89,14 @@ export function Promotions({ productId }: { productId?: number }) {
               ...(chosen?.units || []).map((u) => ({ value: String(u.id), label: `${u.name} ×${u.factor}` }))]} /></Field>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label={p('where')}><Select aria-label={p('where')} value={draft.channel} onChange={(e) => setDraft({ ...draft, channel: e.target.value as Draft['channel'] })}
-              options={(['all', 'b2b', 'store'] as const).map((value) => ({ value, label: p('in_' + value) }))} /></Field>
+            <Field label={p('online')}><Select aria-label={p('online')} value={draft.channel} onChange={(e) => setDraft({ ...draft, channel: e.target.value as Draft['channel'] })}
+              options={(['all', 'b2b', 'store', 'none'] as const).map((value) => ({ value, label: p('in_' + value) }))} /></Field>
             <Field label={p('from')} helper={p('from_help')}><Input type="date" aria-label={p('from')} value={draft.from} onChange={(e) => setDraft({ ...draft, from: e.target.value })} /></Field>
             <Field label={p('to')} helper={p('to_help')}><Input type="date" aria-label={p('to')} value={draft.to} min={draft.from || undefined} onChange={(e) => setDraft({ ...draft, to: e.target.value })} /></Field>
+          </div>
+          <div className="rounded-lg border border-border bg-surface px-3 py-2">
+            <Switch checked={draft.at_register} label={p('at_register')} onChange={(at_register) => setDraft({ ...draft, at_register })} />
+            <p className="mt-1 text-xs text-text-3">{p('at_register_help')}</p>
           </div>
           <p className="rounded-lg bg-primary-soft px-3 py-2 text-sm font-medium text-primary">{p('example', { buy: draft.buy_qty || 0, free: draft.free_qty || 0, double: (draft.buy_qty || 0) * 2, gift: (draft.free_qty || 0) * 2 })}</p>
           <div className="flex flex-wrap items-center gap-3">
@@ -108,11 +113,11 @@ export function Promotions({ productId }: { productId?: number }) {
           <div className="me-auto min-w-0">
             {!productId && <strong className="text-sm"><bdi>{r.product_name}</bdi></strong>}
             <p className="text-sm">{p('line', { buy: r.buy_qty, free: r.free_qty })} · <bdi>{unitOf(r)}</bdi></p>
-            <p className="text-xs text-text-3">{p('in_' + r.channel)}{r.starts_at ? ` · ${p('from')} ${new Date(r.starts_at).toLocaleDateString(lang)}` : ''}{r.ends_at ? ` · ${p('to')} ${new Date(Date.parse(r.ends_at) - 1000).toLocaleDateString(lang)}` : ''}</p>
+            <p className="text-xs text-text-3">{[r.at_register ? p('register') : '', r.channel !== 'none' || !r.at_register ? p('in_' + r.channel) : ''].filter(Boolean).join(' + ')}{r.starts_at ? ` · ${p('from')} ${new Date(r.starts_at).toLocaleDateString(lang)}` : ''}{r.ends_at ? ` · ${p('to')} ${new Date(Date.parse(r.ends_at) - 1000).toLocaleDateString(lang)}` : ''}</p>
           </div>
           <Badge variant={tone[state]}>{p('state_' + state)}</Badge>
           {edit && <><IconButton size="sm" aria-label={p('edit')} onClick={() => setDraft({ id: r.id, product_id: r.product_id, unit: r.unit_scope === 'unit' ? String(r.uom_id) : r.unit_scope, buy_qty: r.buy_qty, free_qty: r.free_qty,
-            channel: r.channel, from: day(r.starts_at), to: lastDay(r.ends_at), active: !!r.active })}><Edit2 size={14} /></IconButton>
+            channel: r.channel, at_register: !!r.at_register, from: day(r.starts_at), to: lastDay(r.ends_at), active: !!r.active })}><Edit2 size={14} /></IconButton>
             <IconButton size="sm" variant="danger" aria-label={p('delete')} onClick={() => remove(r)}><Trash2 size={14} /></IconButton></>}
         </div>;
       })}

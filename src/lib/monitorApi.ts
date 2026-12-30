@@ -2,6 +2,7 @@
 // who is working is the token monitor_login gave after the PIN. The server checks that token, the user and the
 // role on every call, so nothing here is a security boundary.
 import { supabase } from './supabase';
+import type { ProductPromo } from './promotions';
 
 export interface MonitorUser { id: string; name: string; role: string }
 export interface MonitorUnit {
@@ -13,6 +14,8 @@ export interface MonitorProduct {
   price: number; price_wholesale: number | null; price_super_wholesale: number | null;
   package_price: number | null; units_per_package: number | null;
   stock: number | null; track: number; is_bundle: number; units: MonitorUnit[];
+  /** Promotions that apply here (none from a cloud without them). uom_id is the unit's id. */
+  promos?: ProductPromo<string>[];
 }
 export interface MonitorCustomer { id: string; name: string; phone: string | null; price_level: string | null; local_rate: number | null; discount_percent: number | null }
 export interface MonitorCurrency { code: string; symbol: string; rate: number }

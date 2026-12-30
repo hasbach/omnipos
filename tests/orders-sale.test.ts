@@ -191,20 +191,30 @@ test('invalid order types and dry-run validation failures never contact cloud', 
   const result = await request('POST', '/api/transactions', cart({ order_global_id: gid('orders', orderId), items: [{ id: product, quantity: 101 }] }));
   assert.equal(result.body.code, 'INSUFFICIENT_STOCK'); noSale(); assert.equal(calls.length, 0);
 });
-test('free pieces of an online order: in the draft at price 0, allowed for a cashier up to the promised number, not above', async () => {
+test('free pieces of an online order: promised in the draft, allowed for a cashier up to that number, never twice', async () => {
   app.db.prepare("UPDATE order_lines SET promo_buy = 2, promo_free = 1, free_qty = 1 WHERE order_id = ?").run(orderId);
   app.db.prepare("UPDATE products SET min_price = 4, cost = 3 WHERE id = ?").run(product);
   app.db.prepare("INSERT OR REPLACE INTO settings (tenant_id, key, value) VALUES (?, 'allow_below_cost', '0'), (?, 'enforce_min_price', '1')").run(tenant, tenant);
   const draft = await request('GET', '/api/orders/' + orderId + '/sale-draft');
-  assert.deepEqual(draft.body.lines, [{ product_id: product, uom_id: null, quantity: 2, unit_price: 5 }, { product_id: product, uom_id: null, quantity: 1, unit_price: 0, free: true }]);
+  assert.deepEqual(draft.body.lines, [{ product_id: product, uom_id: null, quantity: 2, unit_price: 5, promo: { buy: 2, free: 1, most: 1 } }]);
+  // The register runs a better promotion of its own: it stays out of a sale that comes from an order.
+  app.db.prepare('INSERT INTO product_promotions (tenant_id, product_id, buy_qty, free_qty, at_register) VALUES (?, ?, 1, 1, 1)').run(tenant, product);
   const cashier = Number(app.db.prepare("INSERT INTO users (tenant_id, name, role) VALUES (?, 'Cashier', 'cashier')").run(tenant).lastInsertRowid);
-  const items = (free: number) => [{ id: product, quantity: 2, unit_price: 5 }, { id: product, quantity: free, unit_price: 0 }];
+  const items = (free: number, paid = 2) => [{ id: product, quantity: paid, unit_price: 5 }, { id: product, quantity: free, unit_price: 0, promo: true }];
   const over = await request('POST', '/api/transactions', cart({ items: items(2), order_global_id: gid('orders', orderId) }), cashier);
-  assert.notEqual(over.status, 200); noSale();
-  // The same free line without the order behind it is an ordinary discount: refused.
+  assert.deepEqual([over.status, over.body.code], [409, 'PROMO_CHANGED']); noSale();
+  const twice = await request('POST', '/api/transactions', cart({ items: [...items(1), items(1)[1]], order_global_id: gid('orders', orderId) }), cashier);
+  assert.equal(twice.body.code, 'PROMO_CHANGED', 'one free piece, not two'); noSale();
+  // Selling less than was ordered no longer earns it.
+  const less = await request('POST', '/api/transactions', cart({ items: items(1, 1), order_global_id: gid('orders', orderId) }), cashier);
+  assert.equal(less.body.code, 'PROMO_CHANGED'); noSale();
+  app.db.prepare('UPDATE product_promotions SET active = 0 WHERE product_id = ?').run(product);
+  // The same free line with neither the order nor a register promotion behind it: refused.
   assert.notEqual((await request('POST', '/api/transactions', cart({ items: items(1) }), cashier)).status, 200); noSale();
   const sale = await request('POST', '/api/transactions', cart({ items: items(1), order_global_id: gid('orders', orderId) }), cashier);
   assert.equal(sale.status, 200, JSON.stringify(sale.body));
   assert.equal(one('SELECT total_amount FROM transactions WHERE id = ?', sale.body.id).total_amount, 10);
   assert.equal(one('SELECT stock FROM products WHERE id = ?', product).stock, 97);
+  assert.deepEqual(app.db.prepare('SELECT quantity, unit_price, promo_buy, promo_free FROM transaction_items WHERE transaction_id = ? ORDER BY id').all(sale.body.id),
+    [{ quantity: 2, unit_price: 5, promo_buy: null, promo_free: null }, { quantity: 1, unit_price: 0, promo_buy: 2, promo_free: 1 }]);
 });

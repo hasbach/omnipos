@@ -18,6 +18,7 @@ import {
   groupBundleLines,
 } from '../lib/pricing';
 import { bundleAvailability } from '../lib/bundles';
+import { dealFor, giftsFor, giftsToReturn } from '../lib/promotions';
 import { useSettings } from '../lib/useSettings';
 import { translateServerError } from '../lib/serverErrors';
 import { formatDateTime, partyDisplayName, discountLabel } from '../lib/format';
@@ -293,7 +294,8 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
       }
       orderCart.push({
         ...product,
-        line_key: cartLineKey(product.id, unit ? unit.id : null) + (line.free ? '#free' : ''),
+        line_key: cartLineKey(product.id, unit ? unit.id : null),
+        order_promo: line.promo,
         uom_id: unit ? unit.id : null,
         uom_name: unit ? unit.name : null,
         uom_factor: unit ? unit.factor : null,
@@ -745,6 +747,13 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
     }
   }, [showDailyHistory, fetchDailyHistory]);
 
+  /** Refund quantity of one line. Returning paid items also suggests taking back the free ones they earned. */
+  const setRefundQty = (itemId: number, quantity: number) => setRefundQuantities((prev) => {
+    const lines: any[] = selectedHistoryTransaction?.refund_lines || [];
+    const next = { ...prev, [itemId]: quantity };
+    return lines.find((l) => l.item_id === itemId)?.promo_buy ? next : { ...next, ...giftsToReturn(lines, next) };
+  });
+
   const handleRefund = async () => {
     if (!selectedHistoryTransaction) return;
 
@@ -941,6 +950,38 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
     return Math.max(line.quantity, max);
   };
 
+  // --- Promotions (buy 10, get 1 free) --------------------------------------------------------
+  // The cart holds paid lines only. The free ones are worked out from them on every render, so they follow a changed
+  // quantity, unit or removed line by themselves. A sale from an online order gives what that order promised, and
+  // the register's own promotions stay out of it: nothing is free twice.
+  const [promoClock, setPromoClock] = useState(() => Date.now());
+  useEffect(() => { const timer = setInterval(() => setPromoClock(Date.now()), 30000); return () => clearInterval(timer); }, []);
+  const fromOrder = !!saleTabs.find((x) => x.id === activeTabId)?.orderGlobalId;
+  const gifts = useMemo(() => giftsFor(
+    cart.map((l) => ({ product: l.id, uom: l.uom_id ?? null, quantity: l.quantity, factor: l.uom_factor, gift: l.gift })),
+    (_line, i) => (fromOrder ? cart[i].order_promo ?? null : dealFor((productsById.get(cart[i].id) ?? cart[i]).promos, cart[i].uom_id, promoClock)),
+    // Not enough stock: the paid items come first, and only what is left is given for free.
+    (line, given) => { const p = productsById.get(line.product); return p && stockLimited(p) ? liveStock(p) - piecesInCart(p.id) - given : Infinity; },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ), [cart, productsById, fromOrder, promoClock, allowNegativeStock]);
+  /** What the sale contains: the paid lines with their free lines. Shown, sent and printed; `cart` is what is edited. */
+  const saleLines = useMemo<CartItem[]>(() => {
+    const after = new Map(gifts.map((g) => [g.after, g]));
+    return cart.flatMap((line, i) => {
+      const g = after.get(i);
+      if (!g || !(g.quantity > 0)) return [line];
+      const { discount: _d, gift: _g, order_promo: _o, ...same } = line;
+      return [line, { ...same, line_key: line.line_key + '#promo', quantity: g.quantity, unit_price: 0, promo: true, promo_buy: g.buy, promo_free: g.free }];
+    });
+  }, [cart, gifts]);
+  /** By paid line: the free items it earned and how many are given. */
+  const promoOf = useMemo(() => new Map(gifts.map((g) => [cart[g.after]?.line_key, g])), [cart, gifts]);
+  /** 0 = the cashier takes the free items off this sale; null = give what the promotion says. */
+  const setGift = (lineKey: string, gift: number | null) => {
+    const key = lineKey.replace(/#promo$/, '');
+    setCart(prev => prev.map(item => (item.line_key === key ? { ...item, gift } : item)));
+  };
+
   const findUnit = (product: Product, uomId?: number | null) =>
     uomId != null ? (product.units || []).find(u => u.id === uomId) : undefined;
 
@@ -1128,6 +1169,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
         uom_factor: unit ? unit.factor : null,
       };
       delete moved.unit_price; // a per-unit override no longer applies to another unit
+      delete moved.gift;
       const movedQty = qtyOverride ?? line.quantity;
       moved.quantity = movedQty;
       const target = prev.find(i => i.line_key === newKey);
@@ -1340,12 +1382,12 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
     if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN && tenant) {
       socketRef.current.send(JSON.stringify({
         type: 'CART_UPDATE',
-        cart,
+        cart: saleLines.map((l) => (l.promo ? { ...l, price: 0 } : l)),
         user: currentUser?.name || tenant.name,
         total: totalUSD
       }));
     }
-  }, [cart, totalUSD, tenant, currentUser]);
+  }, [saleLines, totalUSD, tenant, currentUser]);
 
   const totalSelected = totalUSD * selectedCurrency.rate;
 
@@ -1408,7 +1450,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
       order_global_id: orderGlobalId,
       stakeholder_id: selectedStakeholder,
       user_id: currentUser?.id || 1,
-      items: cart.map(({ units: _units, image_url: _img, ...c }: any) => c),
+      items: saleLines.map(({ units: _units, image_url: _img, promos: _promos, gift: _gift, order_promo: _op, ...c }: any) => c),
       total_amount: totalUSD,
       currency: 'USD',
       exchange_rate: 1,
@@ -1448,7 +1490,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
             ...transaction,
             // Resolved per-line figures for the browser-print fallback (unit name, qty in the line's
             // unit, price per unit and the line total after discount).
-            items: cart.map((c: any) => ({
+            items: saleLines.map((c: any) => ({
               ...c,
               display_qty: c.quantity,
               display_unit_price: unitPriceUSD(c, c.quantity),
@@ -1485,10 +1527,11 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
             commitTabs(tabs, activeTabIdRef.current);
             // Without the order the server prices lines normally, so drop the order prices too: the
             // cart then shows the shop's current prices, which is what the plain sale will charge.
-            setCart(prev => prev.map(({ unit_price: _orderPrice, ...line }) => line as CartItem));
+            setCart(prev => prev.map(({ unit_price: _orderPrice, order_promo: _orderPromo, gift: _gift, ...line }) => line as CartItem));
             toast.info(t('orders_pay_again'));
           }
         } else {
+          if (err.code === 'PROMO_CHANGED') productsRefresh.schedule(); // the free lines are worked out again
           toast.error(translateServerError(err, t) || t('pos_transaction_failed', 'Failed to process transaction.'));
         }
       }
@@ -1498,7 +1541,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
     } finally {
       setIsProcessing(false);
     }
-  }, [allowBelowCost, selectedStakeholder, selectedStakeholderObj, creditLimit, cart, totalUSD, globalDiscount, stakeholdersRefresh, refreshProductsUnlessLive, setShowCheckout, currentUser, showReceiptDialog, terminalId, priceLevel, confirm, t, toast]);
+  }, [allowBelowCost, selectedStakeholder, selectedStakeholderObj, creditLimit, cart, saleLines, totalUSD, globalDiscount, stakeholdersRefresh, refreshProductsUnlessLive, setShowCheckout, currentUser, showReceiptDialog, terminalId, priceLevel, confirm, t, toast]);
 
   const handleQuickCash = useCallback(() => {
     if (cart.length > 0 && !isProcessing) {
@@ -1646,6 +1689,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
       const contents: string[] = item.bundle_contents
         || (item.is_bundle ? (item.bundle_items || []).map((b: any) => `${fmtQty(b.quantity * qtyN)} x ${b.name || ''}`) : []);
       for (const c of contents) lines.push(`  ${c}`.slice(0, width));
+      if (item.promo_buy) lines.push(`  ${t('promo_free_goods', 'Free')} (${t('promo_line', 'Buy {buy}, get {free} free', { buy: item.promo_buy, free: item.promo_free })})`);
       if (item.discount?.value > 0) {
         lines.push(`  (Discount: -${discountLabel(item.discount, discountLocal)})`);
       }
@@ -1773,8 +1817,10 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
     finishSaleTab,
     products,
     setProducts,
-    cart,
-    setCart,
+    cart: saleLines,
+    promoOf,
+    setGift,
+    fromOrder,
     stakeholders,
     setStakeholders,
     selectedStakeholder,
@@ -1841,6 +1887,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
     setShowRefundModal,
     refundQuantities,
     setRefundQuantities,
+    setRefundQty,
     showDebtModal,
     setShowDebtModal,
     showUpdateModal,

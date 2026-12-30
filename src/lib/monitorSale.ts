@@ -1,9 +1,11 @@
 // Totals and split payments of a sale on the online monitor. The cloud decides the real price (monitor_sale);
 // this shows the same figure first, from the same shared price rules as the register.
 import { normalizeLevel, saleLineUnitPrice, uomUnitPrice, type PriceLevel } from './pricing';
+import { dealFor, promoFree } from './promotions';
 import type { MonitorCustomer, MonitorCurrency, MonitorProduct, MonitorSetup } from './monitorApi';
 
-export interface SaleLine { product: MonitorProduct; unit: string | null; quantity: number }
+/** gift: 0 = the seller takes the free items off; empty = what the promotion gives. */
+export interface SaleLine { product: MonitorProduct; unit: string | null; quantity: number; gift?: number | null }
 export type PayMethod = 'cash' | 'card' | 'credit';
 /** amount '' = "the rest of the total". */
 export interface PayLine { key: number; method: PayMethod; currency: string; amount: string }
@@ -15,6 +17,19 @@ export function lineAmount(line: SaleLine, level: PriceLevel): number {
   const unit = line.product.units.find((u) => u.id === line.unit);
   return unit ? uomUnitPrice(line.product, unit, level) * line.quantity
     : saleLineUnitPrice(line.product, level, line.quantity, line.product.units) * line.quantity;
+}
+
+/** The first unit of a product that has a running promotion, for its tile. */
+export function productDeal(p: MonitorProduct): { buy: number; free: number; unit: string } | null {
+  if (!p.promos?.length || p.is_bundle) return null;
+  for (const u of [null, ...p.units]) { const deal = dealFor(p.promos, u?.id); if (deal) return { ...deal, unit: u?.name || p.unit }; }
+  return null;
+}
+
+/** The free items a line brings, or null. The cloud checks them again (monitor_sale). */
+export function lineGift(line: SaleLine, now = Date.now()): { buy: number; free: number; earned: number; quantity: number } | null {
+  const deal = line.product.is_bundle ? null : dealFor(line.product.promos, line.unit, now), earned = promoFree(line.quantity, deal);
+  return deal && earned > 0 ? { ...deal, earned, quantity: line.gift === 0 ? 0 : earned } : null;
 }
 
 export function saleTotal(lines: SaleLine[], level: PriceLevel, customer?: MonitorCustomer): { subtotal: number; discount: number; total: number } {

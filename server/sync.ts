@@ -271,6 +271,7 @@ export const OPTIONAL_CLOUD_COLUMNS: Record<string, string[]> = {
   users: ['active'],
   stakeholders: ['local_rate', 'discount_percent'],
   transactions: ['local_rate', 'local_currency', 'order_global_id'],
+  transaction_items: ['promo_buy', 'promo_free'],
 };
 const cloudColFlag = (table: string, col: string) => `cloud_col_ok:${table}.${col}`;
 function noteCloudColumnsAccepted(tableName: string, payload: any[]) {

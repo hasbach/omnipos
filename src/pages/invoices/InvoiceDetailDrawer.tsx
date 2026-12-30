@@ -114,7 +114,7 @@ export function InvoiceDetailDrawer({ open, onClose, invoiceId, currencies, isAd
         const uom = it.uom_name ? ` - ${it.uom_name} x${it.uom_factor}` : '';
         const qtyShown = it.display_qty ?? it.quantity;
         const priceShown = it.display_unit_price ?? Number(it.price);
-        const contents = it.is_bundle_group ? `<div style="font-size:10px;color:#64748B">${it.bundle_contents.join(' + ')}</div>` : '';
+        const contents = it.promo_buy ? `<div style="font-size:10px;color:#64748B">${t('promo_free_goods', 'Free')} (${t('promo_line', 'Buy {buy}, get {free} free').replace('{buy}', String(it.promo_buy)).replace('{free}', String(it.promo_free))})</div>` : it.is_bundle_group ? `<div style="font-size:10px;color:#64748B">${it.bundle_contents.join(' + ')}</div>` : '';
         return `<tr><td>${it.product_name}${uom}${contents}</td><td style="text-align:center">${qtyShown}</td><td style="text-align:end">${Number(priceShown).toFixed(2)}</td><td style="text-align:end">${total.toFixed(2)}</td></tr>`;
       })
       .join('');
@@ -265,6 +265,7 @@ export function InvoiceDetailDrawer({ open, onClose, invoiceId, currencies, isAd
                           <td className="px-3 py-2 font-medium text-text">
                             {item.product_name}
                             {item.uom_name && <span className="ms-2 text-xs font-semibold text-primary">{item.uom_name} ×{item.uom_factor}</span>}
+                            {!!item.promo_buy && <span className="ms-2 text-xs font-semibold text-success">{t('promo_free_goods', 'Free')} · {t('promo_line', 'Buy {buy}, get {free} free').replace('{buy}', String(item.promo_buy)).replace('{free}', String(item.promo_free))}</span>}
                             {item.is_bundle_group && (
                               <>
                                 <span className="ms-2 text-xs font-semibold text-primary">{t('bundle_badge', 'Bundle')}</span>

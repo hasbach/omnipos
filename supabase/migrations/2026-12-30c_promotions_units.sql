@@ -23,7 +23,8 @@ create table if not exists public.product_promotions(
   uom_id uuid,
   buy_qty numeric not null,
   free_qty numeric not null,
-  channel text not null default 'all',         -- all | b2b (marketplace) | store (online store)
+  channel text not null default 'all',         -- all | b2b (marketplace) | store (online store) | none (not online)
+  at_register integer not null default 0,      -- 1 = also sales the business makes itself (register, invoices, monitor)
   starts_at timestamptz,
   ends_at timestamptz,
   active integer not null default 1,
@@ -32,6 +33,7 @@ create table if not exists public.product_promotions(
   deleted_at timestamp,
   synced_at timestamptz not null default now()
 );
+alter table public.product_promotions add column if not exists at_register integer not null default 0;
 create index if not exists idx_product_promotions_product on public.product_promotions(tenant_id,product_id);
 create index if not exists idx_product_promotions_synced on public.product_promotions(tenant_id,synced_at,global_id);
 
@@ -135,13 +137,13 @@ $$;
 revoke all on function public._unit_kind(text) from public,anon,authenticated;
 
 -- ---- promotions ---------------------------------------------------------------------------------------
--- The best running promotion for one unit of a product.
+-- The best running promotion for one unit of a product. p_channel: b2b, store or register.
 create or replace function public._promo_for(p_tenant uuid,p_product uuid,p_unit text,p_channel text)
 returns table(buy numeric,free numeric,ends timestamptz)
 language sql stable security definer set search_path='' as $$
   select m.buy_qty,m.free_qty,m.ends_at from public.product_promotions m
   where m.tenant_id=p_tenant and m.product_id=p_product and m.deleted_at is null and m.active=1
-    and m.buy_qty>0 and m.free_qty>0 and m.channel in ('all',p_channel)
+    and m.buy_qty>0 and m.free_qty>0 and (case when p_channel='register' then m.at_register=1 else m.channel in ('all',p_channel) end)
     and (m.starts_at is null or m.starts_at<=now()) and (m.ends_at is null or m.ends_at>now())
     and (m.unit_scope='any' or (m.unit_scope='base' and p_unit='base') or (m.unit_scope='unit' and m.uom_id::text=p_unit))
   order by m.free_qty/m.buy_qty desc,m.buy_qty,m.global_id limit 1

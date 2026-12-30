@@ -116,7 +116,7 @@ function buildLedger(tenantId: number, stakeholderId: number | string): Ledger {
   const partyTx = (txTable: string) => `SELECT id FROM ${txTable} WHERE tenant_id = ? AND stakeholder_id = ?`;
   // INNER JOIN products, as before: a line whose product row is gone is not listed (nor counted).
   const itemsByTx = partyRows((txTable, archived) => `
-    SELECT ti.transaction_id, ti.quantity, ti.unit_price, ti.bundle_id, ti.bundle_name, ti.bundle_qty, ti.bundle_line, p.name
+    SELECT ti.transaction_id, ti.quantity, ti.unit_price, ti.bundle_id, ti.bundle_name, ti.bundle_qty, ti.bundle_line, ti.promo_buy, p.name
     FROM ${archived ? 'archived_transaction_items' : 'transaction_items'} ti JOIN products p ON ti.product_id = p.id
     WHERE ti.transaction_id IN (${partyTx(txTable)}) ORDER BY ti.transaction_id ASC, ti.id ASC
   `, tenantId, stakeholderId);
@@ -136,7 +136,7 @@ function buildLedger(tenantId: number, stakeholderId: number | string): Ledger {
     txInfo.set(key, t);
     const items = itemsByTx.get(key) || [];
     // A sold bundle reads as one entry ("2x Breakfast deal"), not as its component rows.
-    const itemsList = groupBundleLines(items).map((e) => (e.kind === 'bundle' ? `${e.bundle_qty}x ${e.bundle_name}` : `${e.row.quantity}x ${e.row.name}`)).join(', ');
+    const itemsList = groupBundleLines(items).map((e) => (e.kind === 'bundle' ? `${e.bundle_qty}x ${e.bundle_name}` : `${e.row.quantity}x ${e.row.name}${e.row.promo_buy ? ' (free)' : ''}`)).join(', ');
     const sign = t.type === 'refund' ? 1 : -1; // refund raises the balance; sale/purchase lowers it
     const label = t.type === 'refund' ? 'Refund' : t.type === 'purchase' ? 'Purchase' : 'Invoice';
     // A 0-total item-less "sale" is the system ticket created by /api/stakeholders/settle-balance.

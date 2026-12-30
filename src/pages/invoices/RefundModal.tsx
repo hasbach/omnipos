@@ -8,6 +8,7 @@ import { formatMoney, formatDateTime, formatBalance, partyDisplayName } from '..
 import { translateServerError } from '../../lib/serverErrors';
 import { postJson, ApiFieldError, type CurrencyRow } from './types';
 import { refundBundleGroup, refundBundleQuantities } from '../../lib/bundles';
+import { giftsToReturn } from '../../lib/promotions';
 
 export interface RefundableLine {
   /** The ORIGINAL sale line (transaction_items.id) - refunds are tracked per line, not per product. */
@@ -32,6 +33,9 @@ export interface RefundableLine {
   bundle_qty?: number | null;
   bundle_line?: number | null;
   bundle_comp_qty?: number | null;
+  /** A free line of a promotion. */
+  promo_buy?: number | null;
+  promo_free?: number | null;
 }
 
 export interface RefundablePreviousRefund {
@@ -105,7 +109,9 @@ export function RefundModal({ open, onClose, invoiceId, currencies, onDone }: Re
 
   const setLineQty = (itemId: number, value: number, remaining: number) => {
     const clamped = Math.max(0, Math.min(remaining, Number.isFinite(value) ? value : 0));
-    setQty((prev) => ({ ...prev, [itemId]: clamped }));
+    // Returning paid items also suggests taking back the free ones they earned (the person can lower it).
+    const gift = data?.lines.find((l) => l.item_id === itemId)?.promo_buy;
+    setQty((prev) => { const next = { ...prev, [itemId]: clamped }; return gift ? next : { ...next, ...giftsToReturn(data?.lines || [], next) }; });
   };
 
   const refundAll = () => {
@@ -293,6 +299,8 @@ export function RefundModal({ open, onClose, invoiceId, currencies, onDone }: Re
                         <td className={`px-2 py-2 font-medium text-text ${group ? 'ps-6' : ''}`}>
                           {l.product_name}
                           {l.uom_name && <span className="ms-2 text-xs font-semibold text-primary">{l.uom_name}{(l.uom_factor || 1) > 1 ? ` ×${l.uom_factor}` : ''}</span>}
+                          {!!l.promo_buy && <Badge variant="success" className="ms-2">{t('promo_free_goods', 'Free')}</Badge>}
+                          {!!l.promo_buy && q > 0 && <span className="block text-xs font-normal text-accent">{t('promo_refund_hint', 'No longer earned by what the customer keeps. Set 0 to let them keep it.')}</span>}
                         </td>
                         <td className="px-2 py-2 text-end num">{l.sold_qty}</td>
                         <td className="px-2 py-2 text-end num text-text-3">{l.refunded_qty}</td>

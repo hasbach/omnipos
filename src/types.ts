@@ -1,3 +1,5 @@
+import type { Deal, ProductPromo } from './lib/promotions';
+
 export interface Currency {
   id?: number;
   code: string;
@@ -70,6 +72,8 @@ export interface Product {
   content_barcode?: string | null;
   /** 1 = added by a supplier order; nobody has checked its price and details yet. */
   needs_review?: number | null;
+  /** Promotions that apply to sales made here (GET /api/products). */
+  promos?: ProductPromo[];
 }
 
 /** One product inside a bundle, with the component's current name/price/stock (GET /api/products). */
@@ -128,6 +132,14 @@ export interface CartItem extends Product {
   /** Quantity in the line's unit (pieces for base lines). */
   quantity: number;
   discount?: Discount;
+  /** Paid lines: how many free items to give when the cashier chose (0 = none); empty = what the promotion gives. */
+  gift?: number | null;
+  /** Lines of an online order: the promotion it was placed with, and the most free items it promised. */
+  order_promo?: Deal & { most: number };
+  /** A free line, worked out from the paid ones and never stored in the cart: price 0, given by this promotion. */
+  promo?: boolean;
+  promo_buy?: number;
+  promo_free?: number;
 }
 
 export type PaymentMethod = 'cash' | 'card' | 'credit' | 'store_credit';
@@ -183,6 +195,9 @@ export interface TransactionItem {
   uom_name?: string | null;
   uom_factor?: number | null;
   uom_qty?: number | null;
+  /** A free line of a promotion (price 0). */
+  promo_buy?: number | null;
+  promo_free?: number | null;
   display_qty?: number;
   display_unit_price?: number;
   unit_cost?: number; // USD cost snapshot at time of the line (COGS)

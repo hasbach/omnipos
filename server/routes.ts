@@ -38,7 +38,9 @@ import { setupCashFlowRoutes } from "./cashFlow.js";
 import { setupCashAccountRoutes, resolveAccountId } from "./cashAccounts.js";
 import { randomUUID } from 'node:crypto';
 import { callRpc } from './cloudCall.js';
-import { loadCompletableOrder, orderEffectiveState, orderSaleExists, orderPricedItems } from './orderSale.js';
+import { loadCompletableOrder, orderEffectiveState, orderSaleExists, orderPricedItems, type OrderPrice } from './orderSale.js';
+import { promoChanged, registerGifts, registerPromos } from './promotions.js';
+import { giftsAfterPaid, type Deal } from '../src/lib/promotions.js';
 import { applyResult, setupOrderRoutes } from './orders.js';
 import { setupCommerceRoutes } from "./commerce.js";
 import { APP_VERSION } from "./appVersion.js";
@@ -157,7 +159,7 @@ function findOriginalSale(tenantId: number, originalTransactionId: number): { tx
   }
   if (!tx) return null;
   const items = db.prepare(
-    `SELECT id, product_id, quantity, unit_price, discount_type, discount_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, bundle_id, bundle_name, bundle_qty, bundle_line FROM ${itemsTable} WHERE transaction_id = ? ORDER BY id`
+    `SELECT id, product_id, quantity, unit_price, discount_type, discount_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, bundle_id, bundle_name, bundle_qty, bundle_line, promo_buy, promo_free FROM ${itemsTable} WHERE transaction_id = ? ORDER BY id`
   ).all(originalTransactionId) as any[];
   return { tx, items };
 }
@@ -411,7 +413,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
   });
   setupAssistantRoutes(app, authenticate);
   setupCommerceRoutes(app, authenticate, (tenantId,ids) =>
-    broadcast({ type:'PRODUCTS_UPDATED', stock:stockSnapshot(tenantId,ids) },tenantId));
+    broadcast({ type:'PRODUCTS_UPDATED', ...(ids && { stock:stockSnapshot(tenantId,ids) }) },tenantId));
   setupOrderRoutes(app, authenticate, broadcast);
   setupOrRoutes(app, authenticate, broadcast);
   // API Routes
@@ -817,8 +819,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
 
       // Move transaction items
       db.prepare(`
-      INSERT INTO archived_transaction_items (id, transaction_id, product_id, quantity, unit_price, discount_type, discount_value, tax_type, tax_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, original_item_id, bundle_id, bundle_name, bundle_qty, bundle_line, global_id, deleted_at)
-      SELECT id, transaction_id, product_id, quantity, unit_price, discount_type, discount_value, tax_type, tax_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, original_item_id, bundle_id, bundle_name, bundle_qty, bundle_line, global_id, deleted_at
+      INSERT INTO archived_transaction_items (id, transaction_id, product_id, quantity, unit_price, discount_type, discount_value, tax_type, tax_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, original_item_id, bundle_id, bundle_name, bundle_qty, bundle_line, promo_buy, promo_free, global_id, deleted_at)
+      SELECT id, transaction_id, product_id, quantity, unit_price, discount_type, discount_value, tax_type, tax_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, original_item_id, bundle_id, bundle_name, bundle_qty, bundle_line, promo_buy, promo_free, global_id, deleted_at
       FROM transaction_items WHERE transaction_id IN (SELECT id FROM transactions WHERE tenant_id = ?)
     `).run(tenantId);
 
@@ -1001,10 +1003,12 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     }
     const unitsByProduct = loadUnitsByProduct(tenantId);
     const bundleItems = loadBundleItemsByBundle(tenantId);
+    const promos = registerPromos(tenantId);
     return products.map(p => ({
       ...p,
       barcodes: [p.barcode, ...(extraByProduct.get(p.id) || [])].filter(Boolean),
       units: unitsByProduct.get(p.id) || [],
+      ...(promos.has(p.id) ? { promos: promos.get(p.id) } : {}),
       ...(p.is_bundle ? { bundle_items: bundleItems.get(p.id) || [] } : {}),
     }));
   }
@@ -1776,7 +1780,12 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
     if (taxError) return res.status(400).json({ error: taxError });
 
     const transaction = db.transaction((dryRun = false) => {
-      const orderPrices = hasOrder ? orderPricedItems(tenantId, orderGlobalId, items) : new Map<number, { perUnitUsd: number; free?: boolean }>();
+      const orderPrices = hasOrder ? orderPricedItems(tenantId, orderGlobalId, items) : new Map<number, OrderPrice>();
+      // Free lines of a register promotion (promo: true). An online order brings its own free lines, and no others.
+      const gifts = type !== 'sale' ? new Map<number, Deal>()
+        : hasOrder ? new Map([...orderPrices].filter(([, p]) => p.free).map(([i, p]) => [i, p.free!] as const))
+        : registerGifts(tenantId, items.map((i: any) => ({ product: Number(i.id), uom: i.uom_id ?? null, quantity: Number(i.quantity), promo: i.promo === true })));
+      if (hasOrder) items.forEach((i: any, idx: number) => { if (i.promo === true && !gifts.has(idx)) throw promoChanged(idx, i.id); });
       // Cache products fetched for this request — a purchase's WAC blend must see the running
       // cost/stock left by an EARLIER line for the same product in the same invoice, not the
       // stale value from the initial (pre-request) row.
@@ -1849,7 +1858,13 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
           // way PUT /api/transactions/:id honors them on edit (and are visible in the invoice itself);
           // at the POS a typed price needs the explicit tenant setting.
           const overrideAllowed = settings.allow_price_override === '1' || req.body.source === 'backoffice';
-          if (orderPrices.has(idx)) {
+          const gift = gifts.get(idx);
+          if (gift) {
+            perUnit = 0;
+            perUnitLbp = 0;
+            discountType = null;
+            discountValue = null;
+          } else if (orderPrices.has(idx)) {
             perUnit = orderPrices.get(idx)!.perUnitUsd;
             perUnitLbp = perUnit * lbpRate;
           } else if (overrideAllowed && Number.isFinite(item.unit_price) && item.unit_price >= 0) {
@@ -1858,8 +1873,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
           }
           if (pricedInLocal) perUnit = perUnitLbp / lbpRate; // USD equivalent of the LBP price
           unitPrice = perUnit / factor; // stored per base piece
-          // Free pieces of an online order's promotion are meant to cost nothing: no minimum or cost guard.
-          const promised = !!orderPrices.get(idx)?.free;
+          // Free pieces of a promotion are meant to cost nothing: no minimum or cost guard.
+          const promised = !!gift;
           if (!promised && product.min_price && product.min_price > 0 && unitPrice < product.min_price && settings.enforce_min_price === '1') {
             throw new ValidationError(
               `Price for product ${item.id} is below its minimum price of ${product.min_price}.`,
@@ -1908,6 +1923,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
               originalItemId: null as number | null,
               bundleId: r.bundleId as number | null, bundleName: r.bundleName as string | null,
               bundleQty: r.bundleQty as number | null, bundleLine: r.bundleLine as number | null,
+              promoBuy: gift?.buy ?? null, promoFree: gift?.free ?? null,
             }));
           }
           // Optional guard: no sale line below cost (after the line's own discount; the invoice-level
@@ -1955,6 +1971,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
               bundleName: (line.bundle_name ?? null) as string | null,
               bundleQty: line.bundle_line != null && line.bundle_qty && line.quantity ? slicePieces * line.bundle_qty / line.quantity : null,
               bundleLine: (line.bundle_line ?? null) as number | null,
+              promoBuy: (line.promo_buy ?? null) as number | null, promoFree: (line.promo_free ?? null) as number | null,
             };
           });
           return rows;
@@ -1983,6 +2000,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
           productId: item.id, pieces, tax: item.tax, unitPrice, discountType, discountValue, unitCost,
           trackInventory: product ? (product.is_bundle ? 0 : product.track_inventory) : 1, ...uomFields, originalItemId: null as number | null,
           bundleId: null as number | null, bundleName: null as string | null, bundleQty: null as number | null, bundleLine: null as number | null,
+          promoBuy: gifts.get(idx)?.buy ?? null, promoFree: gifts.get(idx)?.free ?? null,
         }];
       });
 
@@ -2058,8 +2076,8 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       const transactionId = info.lastInsertRowid;
 
       const insertItem = db.prepare(`
-      INSERT INTO transaction_items (transaction_id, product_id, quantity, unit_price, discount_type, discount_value, tax_type, tax_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, original_item_id, bundle_id, bundle_name, bundle_qty, bundle_line)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO transaction_items (transaction_id, product_id, quantity, unit_price, discount_type, discount_value, tax_type, tax_value, unit_cost, uom_id, uom_name, uom_factor, uom_qty, original_item_id, bundle_id, bundle_name, bundle_qty, bundle_line, promo_buy, promo_free)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
       let stockChange = '-';
@@ -2089,7 +2107,9 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
           item.bundleId ?? null,
           item.bundleName ?? null,
           item.bundleQty ?? null,
-          item.bundleLine ?? null
+          item.bundleLine ?? null,
+          item.promoBuy,
+          item.promoFree
         );
         if (item.trackInventory !== 0) {
           updateStock.run(item.pieces, item.productId, tenantId);
@@ -2470,12 +2490,12 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
 
     if (!transaction) return null;
 
-    const items = db.prepare(`
+    const items = giftsAfterPaid(db.prepare(`
     SELECT ti.*, p.name as product_name, p.barcode, p.cost
     FROM ${itemsTable} ti
     JOIN products p ON ti.product_id = p.id
     WHERE ti.transaction_id = ?
-  `).all(id);
+  `).all(id) as any[]);
 
     transaction.items = items.map((item: any) => ({
       ...item,
@@ -2560,6 +2580,9 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
         bundle_qty: oi.bundle_qty ?? null,
         bundle_line: oi.bundle_line ?? null,
         bundle_comp_qty: oi.bundle_line != null && oi.bundle_qty ? oi.quantity / oi.bundle_qty / uomFactor : null,
+        // A free line: the refund dialogs suggest taking back what the kept quantity no longer earns.
+        promo_buy: oi.promo_buy ?? null,
+        promo_free: oi.promo_free ?? null,
       };
     });
     const paid = db.prepare(`SELECT IFNULL(SUM(amount / exchange_rate), 0) as p FROM ${archived ? 'archived_payments' : 'payments'} WHERE transaction_id = ? AND method != 'credit'`).get(id) as any;
@@ -2577,7 +2600,7 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
       transaction: { id, created_at: original.tx.created_at, total_amount: original.tx.total_amount, paid_amount: paid.p, archived: archived ? 1 : 0 },
       stakeholder,
       factor,
-      lines,
+      lines: giftsAfterPaid(lines),
       refunds,
     });
   });

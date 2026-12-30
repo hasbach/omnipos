@@ -558,14 +558,12 @@ export function ProductEditorDrawer({ open, product, categories, localCurrency, 
               <Field label={t('prod_min_price', 'Minimum price (USD)')} helper={t('prod_min_price_helper')}>
                 <MoneyInput currencySymbol="$" value={form.min_price} onChange={(v) => update({ min_price: v })} />
               </Field>
+              {form.id && !form.is_bundle && canViewStore && <div className="border-t border-border pt-4"><Promotions productId={form.id} /></div>}
             </div>
           )}
 
           {tab === 'online' && form.id && canViewStore && (
-            <div className="space-y-6">
-              <OnlineStoreCard productId={form.id} productName={form.name} productCategory={form.category} />
-              {!form.is_bundle && <Promotions productId={form.id} />}
-            </div>
+            <OnlineStoreCard productId={form.id} productName={form.name} productCategory={form.category} />
           )}
 
           {tab === 'inventory' && (

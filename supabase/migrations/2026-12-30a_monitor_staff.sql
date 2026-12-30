@@ -204,18 +204,33 @@ declare a record; scan boolean; begin
     'default_price_level',public._monitor_setting(a.tenant,'default_price_level'));
 end $$;
 
+-- A free line of a sale (price 0): the promotion that gave it. Registers and the monitor both write it.
+alter table public.transaction_items add column if not exists promo_buy numeric;
+alter table public.transaction_items add column if not exists promo_free numeric;
+
+-- Promotions that run on sales made by the business itself, by product. They come with 2026-12-30c; without it, none.
+create or replace function public._monitor_promos(p_tenant uuid) returns jsonb
+language plpgsql stable security definer set search_path='' as $$ begin
+  if to_regprocedure('public._promo_for(uuid,uuid,text,text)') is null then return '{}'; end if;
+  return coalesce((select jsonb_object_agg(x.product_id,x.list) from (select m.product_id,jsonb_agg(jsonb_build_object(
+      'unit_scope',m.unit_scope,'uom_id',m.uom_id,'buy',m.buy_qty,'free',m.free_qty,'starts_at',m.starts_at,'ends_at',m.ends_at) order by m.global_id) list
+    from public.product_promotions m where m.tenant_id=p_tenant and m.deleted_at is null and m.active=1 and m.at_register=1
+      and (m.ends_at is null or m.ends_at>now()) group by m.product_id) x),'{}');
+end $$;
+
 -- The catalogue in pages (keyset on the product id), so a shop with thousands of items gets all of them.
 -- The page answers one JSON value: the API's 1000-row cap does not apply.
 create or replace function public.monitor_catalog(p_token text,p_after uuid default null,p_limit int default 1000) returns jsonb
 language plpgsql security definer set search_path='' as $$
-declare a record; n int:=least(greatest(coalesce(p_limit,1000),1),2000); page jsonb; begin
+declare a record; n int:=least(greatest(coalesce(p_limit,1000),1),2000); page jsonb; promos jsonb; begin
   select * into a from public._monitor_actor(p_token);
+  promos:=public._monitor_promos(a.tenant);
   with p as (select x.* from public.products x where x.tenant_id=a.tenant and x.deleted_at is null and coalesce(x.active,1)<>0
       and (p_after is null or x.global_id>p_after) order by x.global_id limit n)
   select coalesce(jsonb_agg(jsonb_build_object('id',p.global_id,'name',p.name,'barcode',p.barcode,'category',p.category,
     'unit',coalesce(nullif(trim(p.unit),''),'pcs'),'price',coalesce(p.price,0),'price_wholesale',p.price_wholesale,
     'price_super_wholesale',p.price_super_wholesale,'package_price',p.package_price,'units_per_package',p.units_per_package,
-    'is_bundle',coalesce(p.is_bundle,0),'track',coalesce(p.track_inventory,1),
+    'promos',coalesce(promos->(p.global_id::text),'[]'),'is_bundle',coalesce(p.is_bundle,0),'track',coalesce(p.track_inventory,1),
     'stock',case when coalesce(p.is_bundle,0)=1 then null else coalesce(p.stock,0)-coalesce((select sum(m.quantity)
       from public.monitor_stock_moves m where m.product_id=p.global_id and m.tenant_id=a.tenant and m.applied_at is null),0) end,
     'barcodes',coalesce((select jsonb_agg(b.barcode) from public.product_barcodes b
@@ -256,9 +271,10 @@ declare flat numeric; remaining numeric:=p_quantity; total numeric:=0; n numeric
   return total+remaining*coalesce(p.price,0);
 end $$;
 
--- p_sale: {key, customer, items:[{product,unit,quantity}], payments:[{method,currency,amount}], total}
+-- p_sale: {key, customer, items:[{product,unit,quantity,free}], payments:[{method,currency,amount}], total}
 -- Prices, costs, rates, the discount and the user are all decided here. `total` is only compared: a price that
--- changed since the page loaded answers {error:'price', total} instead of charging something else.
+-- changed since the page loaded answers {error:'price', total} instead of charging something else. `free` = free items
+-- of a promotion the page showed; more than the promotion gives answers {error:'promo', line}.
 create or replace function public.monitor_sale(p_token text,p_sale jsonb) returns jsonb
 language plpgsql security definer set search_path='' as $$
 #variable_conflict use_column
@@ -273,6 +289,7 @@ declare
   weight numeric; weights numeric; cost numeric;
   pay jsonb; method text; code text; rate numeric; value numeric; paid numeric:=0; credit numeric:=0; pays jsonb:='[]';
   local_code text; local_rate numeric; discount numeric:=0;
+  gift numeric; deal_buy numeric; deal_free numeric;
   id uuid; seq int; prior record; available numeric; k text; direct boolean;
 begin
   select * into a from public._monitor_actor(p_token);
@@ -347,6 +364,21 @@ begin
       if coalesce(prod.track_inventory,1)<>0 then
         moves:=jsonb_set(moves,array[prod.global_id::text],to_jsonb(coalesce((moves->>prod.global_id::text)::numeric,0)+pieces)); end if;
     end if;
+    -- Free items of a promotion: their own line at price 0, with their cost and their stock.
+    gift:=coalesce((item->>'free')::numeric,0);
+    if gift<>0 then
+      deal_buy:=null;
+      if coalesce(prod.is_bundle,0)=0 and to_regprocedure('public._promo_for(uuid,uuid,text,text)') is not null then
+        select m.buy,m.free into deal_buy,deal_free from public._promo_for(a.tenant,prod.global_id,coalesce(unit.global_id::text,'base'),'register') m;
+      end if;
+      if deal_buy is null or gift<0 or gift<>trunc(gift) or gift>public._promo_free(qty,deal_buy,deal_free) then
+        return jsonb_build_object('error','promo','line',n); end if;
+      lines:=lines||jsonb_build_object('product',prod.global_id,'quantity',gift*coalesce(unit.factor,1),'price',0,'cost',prod.cost,
+        'uom',unit.global_id,'uom_name',unit.name,'uom_factor',unit.factor,'uom_qty',case when unit.global_id is not null then gift end,
+        'promo_buy',deal_buy,'promo_free',deal_free);
+      if coalesce(prod.track_inventory,1)<>0 then
+        moves:=jsonb_set(moves,array[prod.global_id::text],to_jsonb((moves->>prod.global_id::text)::numeric+gift*coalesce(unit.factor,1))); end if;
+    end if;
   end loop;
 
   if public._monitor_setting(a.tenant,'allow_negative_stock')='0' then
@@ -393,10 +425,11 @@ begin
     returning global_id into id;
   for item in select x from jsonb_array_elements(lines) x loop
     insert into public.transaction_items(transaction_id,product_id,quantity,unit_price,unit_cost,uom_id,uom_name,uom_factor,uom_qty,
-        bundle_id,bundle_name,bundle_qty,bundle_line)
+        bundle_id,bundle_name,bundle_qty,bundle_line,promo_buy,promo_free)
       values(id,(item->>'product')::uuid,(item->>'quantity')::numeric,(item->>'price')::numeric,(item->>'cost')::numeric,
         (item->>'uom')::uuid,item->>'uom_name',(item->>'uom_factor')::numeric,(item->>'uom_qty')::numeric,
-        (item->>'bundle')::uuid,item->>'bundle_name',(item->>'bundle_qty')::numeric,(item->>'bundle_line')::int);
+        (item->>'bundle')::uuid,item->>'bundle_name',(item->>'bundle_qty')::numeric,(item->>'bundle_line')::int,
+        (item->>'promo_buy')::numeric,(item->>'promo_free')::numeric);
   end loop;
   for pay in select x from jsonb_array_elements(pays) x loop
     insert into public.payments(transaction_id,amount,method,currency,exchange_rate)
@@ -447,7 +480,7 @@ declare a record; figures boolean; snap jsonb; day jsonb; begin
 end $$;
 
 do $$ declare f text; begin
-  foreach f in array array['_monitor_setting(uuid,text)','_monitor_permissions(uuid,text)','_monitor_actor(text,text)',
+  foreach f in array array['_monitor_promos(uuid)','_monitor_setting(uuid,text)','_monitor_permissions(uuid,text)','_monitor_actor(text,text)',
     '_monitor_unit_price(public.products,public.product_units,text)','_monitor_base_total(public.products,text,numeric)'] loop
     execute 'revoke all on function public.'||f||' from public,anon,authenticated';
   end loop;

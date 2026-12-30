@@ -1,7 +1,7 @@
 import type {PendingPurchase} from './PurchaseQueue';
 import { PurchaseScan, type MonitorScan } from './PurchaseScan';
 import React, { forwardRef, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Plus, Search, Trash2 } from 'lucide-react';
+import { AlertTriangle, Gift, Plus, Search, Trash2 } from 'lucide-react';
 import {
   Modal, Badge, Button, Checkbox, Field, Input, Select, Combobox, NumberInput, MoneyInput, Textarea, useToast, useConfirm,
 } from '../../components/ui';
@@ -15,6 +15,7 @@ import { useSettings } from '../../lib/useSettings';
 import { normalizeLevel, saleLineUnitPrice, tierUnitPrice, uomUnitPrice, type PriceLevel } from '../../lib/pricing';
 import { getTerminalId } from '../../lib/terminal';
 import { collapseBundleRows, bundleContentsLabel } from '../../lib/bundles';
+import { dealFor, giftsFor, promoFree, promoKey } from '../../lib/promotions';
 import type { Product, ProductUnit, Stakeholder } from '../../types';
 import {
   computeInvoiceTotals, lineDraftTotal, nextKey, paidFromPayments, realMoneyFromPayments,
@@ -267,7 +268,16 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, scann
         setGlobalTax({ type: (tx.tax_type as any) || 'percentage', value: tx.tax_value || 0 });
         // A sold bundle is stored as one row per product: edit it as ONE bundle line (product =
         // the bundle, quantity in bundles, price per bundle); the server re-expands it on save.
-        setLines(collapseBundleRows(tx.items || []).map((it: any) => ({
+        // Free lines of a promotion are folded into their paid line and worked out again from it.
+        const rows: any[] = collapseBundleRows(tx.items || []);
+        const keyOf = (it: any) => promoKey(it.product_id, it.uom_id);
+        const paidQty = new Map<string, number>(), freeQty = new Map<string, number>(), deals = new Map<string, { buy: number; free: number }>();
+        for (const it of rows) (it.promo_buy ? freeQty : paidQty).set(keyOf(it), ((it.promo_buy ? freeQty : paidQty).get(keyOf(it)) || 0) + (it.display_qty ?? it.quantity));
+        for (const it of rows) if (it.promo_buy) deals.set(keyOf(it), { buy: it.promo_buy, free: it.promo_free });
+        setLines(rows.filter((it) => !it.promo_buy || !paidQty.has(keyOf(it))).map((it: any) => ({
+          deal: deals.get(keyOf(it)) ?? null,
+          // Kept as it was sold: an invoice doesn't gain or lose free items just by being opened.
+          gift: isPurchase || (deals.has(keyOf(it)) && promoFree(paidQty.get(keyOf(it)) || 0, deals.get(keyOf(it))) === freeQty.get(keyOf(it))) ? null : freeQty.get(keyOf(it)) || 0,
           _key: nextKey('l'),
           product_id: it.product_id,
           name: it.product_name,
@@ -405,6 +415,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, scann
         uom_name: unit ? unit.name : null,
         uom_factor: unit ? unit.factor : null,
         unit_price: defaultLinePrice(product, unit, isPurchase, priceLevel, l.quantity),
+        gift: null, deal: null,
         catalogPrice: isPurchase ? undefined : defaultCatalogPrice(product, unit, priceLevel),
       };
     }));
@@ -452,6 +463,21 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, scann
     setPayments((prev) => prev.map((p) => (!p.id && p.currency === effLocal.code ? { ...p, exchange_rate: newRate } : p)));
   };
   const removeLine = (key: string) => { setLines((prev) => prev.filter((l) => l._key !== key)); setDirty(true); };
+
+  const gifts = useMemo(() => (isPurchase ? [] : giftsFor(
+    lines.map((l) => ({ product: l.product_id, uom: l.uom_id ?? null, quantity: l.quantity, gift: l.gift })),
+    (_line, i) => lines[i].deal ?? dealFor(productsById.get(lines[i].product_id)?.promos, lines[i].uom_id),
+  )), [lines, isPurchase, productsById]);
+  const setGift = (after: number, gift: number | null) => {
+    const line = lines[after];
+    setLines((prev) => prev.map((l) => (promoKey(l.product_id, l.uom_id) === promoKey(line.product_id, line.uom_id) ? { ...l, gift } : l)));
+    setDirty(true);
+  };
+  /** Rows as the server gets them, each free line under its paid one; `line` = the row on screen an error belongs to. */
+  const outLines = lines.flatMap((l, i) => {
+    const g = gifts.find((x) => x.after === i && x.quantity > 0);
+    return [{ ...l, promo: undefined as true | undefined, line: i }, ...(g ? [{ ...l, quantity: g.quantity, unit_price: 0, discount: { type: 'percentage' as const, value: 0 }, promo: true as const, line: i }] : [])];
+  });
 
   const totals = computeInvoiceTotals(lines, globalDiscount.value ? globalDiscount : null, globalTax.value ? globalTax : null);
   const paid = paidFromPayments(payments);
@@ -567,7 +593,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, scann
       if (editingId) {
         const body = {
           stakeholder_id: partyId,
-          items: lines.map((l) => ({ product_id: l.product_id, uom_id: l.uom_id ?? undefined, quantity: l.quantity, unit_price: l.unit_price, discount: l.discount })),
+          items: outLines.map((l) => ({ product_id: l.product_id, uom_id: l.uom_id ?? undefined, quantity: l.quantity, unit_price: l.unit_price, discount: l.discount, promo: l.promo })),
           payments: payments.filter((p) => !p.removed).map((p) => (p.id ? { id: p.id } : { amount: p.amount, method: p.method, currency: p.currency, exchange_rate: p.exchange_rate })),
           discount: globalDiscount,
           tax: globalTax,
@@ -599,7 +625,7 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, scann
           // unit_price + source let the server keep a back-office price the user typed (as PUT does);
           // `price` is still what a purchase line is costed at.
           source: 'backoffice',
-          items: lines.map((l) => ({ id: l.product_id, uom_id: l.uom_id ?? undefined, quantity: l.quantity, price: l.unit_price, unit_price: l.unit_price, discount: l.discount })),
+          items: outLines.map((l) => ({ id: l.product_id, uom_id: l.uom_id ?? undefined, quantity: l.quantity, price: l.unit_price, unit_price: l.unit_price, discount: l.discount, promo: l.promo })),
           currency: entryCurrency,
           exchange_rate: rate,
           payments: payload,
@@ -618,7 +644,8 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, scann
       const translated = translateServerError(err, t) || err.message;
       toast.error(translated);
       if (err instanceof ApiFieldError && err.field) {
-        setFieldErrors((prev) => ({ ...prev, [err.field as string]: translated }));
+        const field = err.field.replace(/^items\.(\d+)\./, (_m, i) => `items.${outLines[Number(i)]?.line ?? i}.`);
+        setFieldErrors((prev) => ({ ...prev, [field]: translated }));
       }
     } finally {
       setSaving(false);
@@ -841,8 +868,10 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, scann
                       const below = !isPurchase && l.minPrice && l.unit_price < l.minPrice;
                       const qtyError = fieldErrors[`items.${idx}.quantity`];
                       const priceError = fieldErrors[`items.${idx}.unit_price`];
+                      const gift = gifts.find((g) => g.after === idx);
                       return (
-                        <tr key={l._key} className="border-t border-primary/20 align-top">
+                        <React.Fragment key={l._key}>
+                        <tr className="border-t border-primary/20 align-top">
                           <td className="border-s-[3px] border-s-primary/60 px-2 py-2">
                             <p className="font-semibold text-text">{l.name}</p>
                             {(() => {
@@ -914,6 +943,26 @@ export function InvoiceEditor({ open, onClose, txType, editingId, pending, scann
                             </button>
                           </td>
                         </tr>
+                        {gift && (gift.quantity > 0 ? (
+                          <tr data-testid="promo-line" className="bg-success-soft">
+                            <td className="border-s-[3px] border-s-success px-2 py-2">
+                              <p className="flex flex-wrap items-center gap-2 font-semibold text-text"><Gift size={14} className="text-success" aria-hidden="true" /> {l.name} <Badge variant="success">{t('promo_free_goods', 'Free')}</Badge></p>
+                              <p className="text-xs text-text-2">{t('promo_line', 'Buy {buy}, get {free} free').replace('{buy}', String(gift.buy)).replace('{free}', String(gift.free))}</p>
+                            </td>
+                            <td className="px-2 py-2 text-end num font-semibold">{gift.quantity} <span className="block text-[11px] font-normal text-text-2">{l.uom_name || productsById.get(l.product_id)?.unit || t('uom_piece', 'Piece')}</span></td>
+                            <td colSpan={2} />
+                            <td className="px-2 py-2 text-end num font-semibold">{fmt(0)}</td>
+                            <td className="px-2 py-2">
+                              <button type="button" aria-label={t('promo_remove', "Don't give the free items")} title={t('promo_remove', "Don't give the free items")} className="text-danger hover:opacity-70 cursor-pointer" onClick={() => setGift(idx, 0)}><Trash2 size={15} /></button>
+                            </td>
+                          </tr>
+                        ) : (
+                          <tr><td colSpan={6} className="border-s-[3px] border-s-success px-2 pb-2">
+                            <button type="button" className="inline-flex items-center gap-1 text-xs font-bold text-success underline cursor-pointer" onClick={() => setGift(idx, null)}>
+                              <Gift size={12} /> {t('promo_put_back', 'Add {n} free').replace('{n}', String(gift.earned))}</button>
+                          </td></tr>
+                        ))}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>

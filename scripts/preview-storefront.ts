@@ -108,7 +108,7 @@ export class LocalDbSource implements DataSource {
     const s = this.openStore(address, preview);
     if (!s) return [];
     const now = new Date().toISOString();
-    const running = (listPromotions(this.tenantId) as any[]).filter((p) => p.active && p.channel !== 'b2b' && (!p.starts_at || p.starts_at <= now) && (!p.ends_at || p.ends_at > now));
+    const running = (listPromotions(this.tenantId) as any[]).filter((p) => p.active && ['all', 'store'].includes(p.channel) && (!p.starts_at || p.starts_at <= now) && (!p.ends_at || p.ends_at > now));
     const products = new Map((this.db.prepare('SELECT global_id, product_id FROM store_listings WHERE tenant_id = ? AND store_id = ? AND deleted_at IS NULL').all(this.tenantId, s.id) as any[]).map((l) => [l.global_id, l.product_id]));
     return this.visible(s).flatMap((l) => {
       const mine = running.filter((p) => p.product_id === products.get(l.listing_id));

@@ -102,7 +102,7 @@ export default function Trading() {
         </nav>
         <section className="grid min-w-0 gap-3">
           <h2 className="text-lg font-semibold">{t('trading_'+tab)}</h2>
-          {directory && <Work key={tab+'?'+params.toString()} tab={tab} params={params}/>}
+          {(directory || tab==='promotions') && <Work key={tab+'?'+params.toString()} tab={tab} params={params}/>}
           {!directory && loading && <p role="status">{t('trading_loading')}</p>}
         </section>
       </div>
@@ -146,9 +146,9 @@ function Work({tab,params}:{tab:Tab;params:URLSearchParams}) {
     }).catch(()=>{if(live) setFailed(true);});
     return ()=>{live=false;};
   },[tab,id,at]);
+  if(tab==='promotions') return <Promotions/>; // register promotions work without the internet too
   if(!directory) return null;
   if(tab==='connections') return <Connections/>;
-  if(tab==='promotions') return <Promotions/>;
   if(tab==='units') return <SellingUnits/>;
   const rows=directory.connections.filter(r=>r.state==='active'||r.state==='closed');
   const row=rows.find(r=>r.id===id);

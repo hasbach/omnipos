@@ -502,7 +502,7 @@ try { db.exec("ALTER TABLE products ADD COLUMN content_unit TEXT;"); } catch {}
 try { db.exec("ALTER TABLE products ADD COLUMN content_barcode TEXT;"); } catch {}
 // 1 = added by a supplier order, nobody has checked its price and details in the product editor yet.
 try { db.exec("ALTER TABLE products ADD COLUMN needs_review INTEGER;"); } catch {}
-// Promotions (buy 10, get 1 free) for the marketplace and the online store, and which local product (and how many
+// Promotions (buy 10, get 1 free) for the marketplace, the online store (channel) and sales made here (at_register), and which local product (and how many
 // pieces of it) a supplier's item is. Both sync; dates are ISO instants.
 db.exec(`
   CREATE TABLE IF NOT EXISTS product_promotions (
@@ -514,6 +514,7 @@ db.exec(`
     buy_qty REAL NOT NULL,
     free_qty REAL NOT NULL,
     channel TEXT NOT NULL DEFAULT 'all',
+    at_register INTEGER NOT NULL DEFAULT 0,
     starts_at TEXT,
     ends_at TEXT,
     active INTEGER NOT NULL DEFAULT 1
@@ -530,6 +531,12 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_b2b_product_links_offer ON b2b_product_links(tenant_id, relationship_id, offer);
 `);
+// A promotion saved before it could run on register sales stays where it was: online only.
+try { db.exec("ALTER TABLE product_promotions ADD COLUMN at_register INTEGER NOT NULL DEFAULT 0;"); } catch {}
+// A free line of a sale (price 0): the promotion that gave it. Live column => archived twin => copied by settlement.
+for (const t of ['transaction_items', 'archived_transaction_items']) {
+  for (const col of ['promo_buy', 'promo_free']) { try { db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} REAL;`); } catch {} }
+}
 
 // Same rule as unit_cost above: live column => archived twin => copied by settlement.
 for (const t of ['transaction_items', 'archived_transaction_items']) {

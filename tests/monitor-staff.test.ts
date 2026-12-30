@@ -214,6 +214,36 @@ test('what a sale refuses: changed price, missing money, credit for a walk-in, f
   await db.q(`delete from settings where tenant_id='${A}'`);
 });
 
+test('promotions on a sale made here: the free box at price 0, in stock and cost, and never more than earned', async () => {
+  const t = await token(U.cashier, '2222');
+  const promo = id(71), listed = async () => (await db.rpc(browser, 'monitor_catalog', { p_token: t })).rows.find((p: any) => p.id === P.cola).promos;
+  assert.deepEqual(await listed(), []);
+  await db.q(`insert into product_promotions(global_id,tenant_id,product_id,unit_scope,uom_id,buy_qty,free_qty,channel) values ('${promo}','${A}','${P.cola}','unit','${BOX}',2,1,'all')`);
+  assert.deepEqual(await listed(), [], 'saved for online only: not on sales here');
+  const boxes = (quantity: number, free: any, extra: any = {}) => ({ items: [{ product: P.cola, unit: BOX, quantity, free }], payments: cash(30 * quantity), total: 30 * quantity, ...extra });
+  assert.deepEqual(await sale(t, boxes(2, 1)), { error: 'promo', line: 1 });
+  await db.q(`update product_promotions set at_register=1,channel='none' where global_id='${promo}'`);
+  assert.deepEqual((await listed()).map((p: any) => [p.unit_scope, p.uom_id, p.buy, p.free]), [['unit', BOX, 2, 1]]);
+  for (const bad of [boxes(1, 1), boxes(2, 2), boxes(2, 0.5), boxes(2, -1)]) assert.deepEqual(await sale(t, bad), { error: 'promo', line: 1 });
+  assert.equal((await sale(t, { items: [{ product: P.cola, unit: PACK, quantity: 2, free: 1 }], payments: cash(16), total: 16 })).error, 'promo', 'the promotion is for boxes');
+  await db.q(`insert into settings(tenant_id,key,value) values ('${A}','allow_below_cost','0')`);
+  // Split payment, and the free box beside it.
+  const r = await sale(t, boxes(4, 2, { payments: [...cash(100), { method: 'card', currency: 'USD', amount: 20 }] }));
+  assert.equal(r.total, 120, JSON.stringify(r));
+  const rows = await db.q(`select quantity,unit_price,unit_cost,uom_qty,promo_buy,promo_free from transaction_items where transaction_id='${r.id}' order by unit_price desc`);
+  assert.deepEqual(rows.map((x: any) => Object.values(x).map((v) => v === null ? null : Number(v))), [[96, 1.25, 1, 4, null, null], [48, 0, 1, 2, 2, 1]]);
+  assert.equal(Number((await db.q(`select sum(quantity) q from monitor_stock_moves where transaction_id='${r.id}'`))[0].q), 144, 'six boxes of 24 leave the shelf');
+  assert.equal((await sale(t, boxes(2, undefined))).error, undefined, 'the seller may also give nothing');
+  await db.q(`insert into settings(tenant_id,key,value) values ('${A}','allow_negative_stock','0')`);
+  await db.q(`update products set stock=48+(select coalesce(sum(quantity),0) from monitor_stock_moves where product_id='${P.cola}' and applied_at is null) where global_id='${P.cola}'`);
+  assert.deepEqual([(await sale(t, boxes(2, 1))).error, (await sale(t, boxes(2, 0))).error], ['stock', undefined]);
+  await db.q(`update product_promotions set ends_at=now()-interval '1 minute' where global_id='${promo}'`);
+  assert.deepEqual(await listed(), []);
+  assert.equal((await sale(t, boxes(2, 1))).error, 'promo');
+  await db.q(`delete from settings where tenant_id='${A}'`);
+  await db.q(`delete from product_promotions where global_id='${promo}'`);
+});
+
 test('stock: a 1.18 register takes the change once; with only older registers the cloud stock is lowered directly', async () => {
   const t = await token(U.cashier, '2222');
   const stock = async () => Number((await db.q(`select stock from products where global_id='${P.water}'`))[0].stock);

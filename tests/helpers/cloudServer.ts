@@ -21,6 +21,8 @@ export interface CloudServer {
   /** false = every request fails, like a lost connection. */
   online: boolean;
   log: string[];
+  /** After running SQL that adds columns or tables: the API sees them, as Supabase's does. */
+  reloadSchema: () => void;
   close: () => Promise<void>;
 }
 
@@ -168,7 +170,7 @@ export async function startCloudServer(opts: { port?: number; upTo?: string } = 
   }
 
   const self: CloudServer = {
-    url: '', cloud, online: true, log: [],
+    url: '', cloud, online: true, log: [], reloadSchema: () => columns.clear(),
     addBusiness: async (name, email, password, extra = {}) => {
       const id = extra.id || randomUUID();
       accounts.set(email.toLowerCase(), { id, password });

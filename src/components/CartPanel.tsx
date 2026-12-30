@@ -28,7 +28,7 @@ export default function CartPanel() {
     creditLimit, availableCredit, t, barcodeRef, priceLevelsEnabled, belowCostOf, sellableProducts,
     selectedStakeholder, isWalkIn, prevBalanceUSD, thisSaleEffectUSD, newBalanceUSD,
     lastAdded, saleTabs = [], activeTabId, newSaleTab, switchSaleTab, closeSaleTab,
-    voidSale, localCurrency, discountLocal,
+    voidSale, localCurrency, discountLocal, promoOf, setGift,
   } = pos as any;
 
   const { layout } = usePosLayout();
@@ -268,6 +268,24 @@ export default function CartPanel() {
               </div>
             ) : (
               cart.map((item: any) => {
+                if (item.promo) return (
+                  <motion.div key={item.line_key} data-line-key={item.line_key} data-testid="promo-line" layout
+                    initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95 }}
+                    className={`${compact ? 'px-2.5 py-1.5' : 'p-3'} ms-6 flex items-center justify-between gap-2 bg-success-soft border border-success/40 rounded-[var(--radius-card)]`}>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Gift size={14} className="shrink-0 text-success" aria-hidden="true" />
+                        <h3 className="font-semibold text-text truncate text-sm leading-5" title={item.name}>{item.name}</h3>
+                        <Badge variant="success">{t('promo_free_goods', 'Free')}</Badge>
+                      </div>
+                      <p className="text-[11px] leading-4 text-text-2 truncate">{formatNumber(item.quantity, { decimals: 0 })} × {item.uom_name || item.unit || t('uom_piece', 'Piece')} · {t('promo_line', 'Buy {buy}, get {free} free', { buy: item.promo_buy, free: item.promo_free })}</p>
+                    </div>
+                    <div className="w-36 shrink-0 whitespace-nowrap text-end font-mono font-bold num text-success text-xl">{formatMoney(0, USD)}</div>
+                    <button onClick={() => setGift(item.line_key, 0)} className={`${compact ? 'h-10 w-9' : 'h-11 w-11'} flex items-center justify-center text-danger opacity-60 hover:opacity-100 cursor-pointer`}
+                      aria-label={t('promo_remove', "Don't give the free items")} title={t('promo_remove', "Don't give the free items")}><Trash2 size={18} /></button>
+                  </motion.div>
+                );
+                const gift = promoOf?.get(item.line_key);
                 const belowMin = item.min_price && item.min_price > 0 && (item.unit_price ?? unitPriceUSD(item, item.quantity)) < item.min_price;
                 const belowCost = belowCostOf ? belowCostOf(item) : null;
                 const unit = item.uom_id != null ? (item.units || []).find((u: any) => u.id === item.uom_id) : null;
@@ -313,6 +331,15 @@ export default function CartPanel() {
                           {formatNumber(item.quantity, { decimals: 0 })} × {unit.name} ({unit.factor} {baseLabel}) • {formatMoney(unitPrice, { code: 'USD', symbol: '$' })} / {unit.name} • = {formatNumber(item.quantity * unit.factor, { decimals: 0 })} {baseLabel}{unit.barcode ? ` • ${unit.barcode}` : ''}
                         </p>
                       )}
+                      {gift && gift.quantity < gift.earned && (item.gift != null ? (
+                        <button onClick={() => setGift(item.line_key, null)} className="inline-flex items-center gap-1 text-[11px] leading-5 font-bold text-success underline cursor-pointer">
+                          <Gift size={11} /> {t('promo_put_back', 'Add {n} free', { n: gift.earned })}
+                        </button>
+                      ) : (
+                        <p role="status" className="text-[11px] leading-4 text-accent font-semibold">
+                          {t('promo_short', 'Promotion: {n} free, but stock allows only {left}.', { n: gift.earned, left: gift.quantity })}
+                        </p>
+                      ))}
                       {belowCost != null && (
                         <p className="text-[10px] leading-4 text-danger font-semibold">
                           {t('pos_below_cost', 'Below cost ({cost}) - raise the price to sell this product.', { cost: formatMoney(belowCost, { code: 'USD', symbol: '$' }) })}
