@@ -22,6 +22,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     supabaseUrl: (env.SUPABASE_URL || DEFAULT_SUPABASE_URL).replace(/\/+$/, ''),
     supabaseAnonKey: env.SUPABASE_ANON_KEY || DEFAULT_SUPABASE_ANON_KEY,
     storefrontDomain: (env.STOREFRONT_DOMAIN || 'myomnipos.com').toLowerCase(),
-    websiteUrl: env.OMNIPOS_WEBSITE_URL || 'https://github.com/hasbach/omnipos',
+    websiteUrl: env.OMNIPOS_WEBSITE_URL || 'https://github.com/hasbach/omnipos-releases',
   };
 }

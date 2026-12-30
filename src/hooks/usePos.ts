@@ -629,6 +629,7 @@ export function usePos(tenant: any, setTenant: any, currentUser: any, setCurrent
           setShowUpdateModal(true);
           break;
         case 'not-available':
+        case 'none-published':
           setUpdateStatus('idle');
           break;
         case 'progress':

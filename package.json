@@ -31,7 +31,7 @@
       {
         "provider": "github",
         "owner": "hasbach",
-        "repo": "omnipos",
+        "repo": "omnipos-releases",
         "releaseType": "release"
       }
     ],

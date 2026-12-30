@@ -132,6 +132,8 @@ Other items: _(add fixes and ideas here)_
 - **Units between businesses:** each business chooses the units it sells by; one box of 24 arrives as 24 pieces.
 - **New items:** an item the buyer never had is added on the first order with barcodes, box size, category, cost and
   price, and stays marked "to check" until someone saves it. The seller's cost is never shared.
+- **Updates** come from the public installers repository `hasbach/omnipos-releases`, so the code repository can become
+  private once every register is on 1.18. 1.18.0 itself is published in both. See README, Signed Windows releases.
 - Cloud migrations, in this order: `2026-12-30a_monitor_staff.sql`, `2026-12-30b_purchase_scans.sql`,
   `2026-12-30c_promotions_units.sql`. Safe to run twice; 1.17 registers keep working after them.
 

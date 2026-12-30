@@ -243,7 +243,7 @@ declare global {
       downloadUpdate: () => Promise<any>;
       installUpdate: () => void;
       onUpdateStatus: (callback: (data: {
-        event: 'checking' | 'available' | 'not-available' | 'progress' | 'downloaded' | 'error';
+        event: 'checking' | 'available' | 'not-available' | 'none-published' | 'progress' | 'downloaded' | 'error';
         version?: string;
         releaseDate?: string;
         percent?: number;
