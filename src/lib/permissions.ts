@@ -7,7 +7,7 @@ export const PERMISSION_GROUPS: { area: string; keys: string[] }[] = [
   { area: 'dashboard', keys: ['dashboard.overview'] },
   { area: 'sales', keys: ['invoices.view', 'invoices.edit', 'invoices.delete', 'invoices.refund', 'daily_sales.view', 'live_monitor.view'] },
   { area: 'inventory', keys: ['products.view', 'products.edit', 'stock.view', 'stock.adjust'] },
-  { area: 'purchasing', keys: ['purchases.view', 'purchases.edit', 'parties.view', 'parties.edit'] },
+  { area: 'purchasing', keys: ['purchases.view', 'purchases.edit', 'purchases.scan', 'parties.view', 'parties.edit'] },
   { area: 'finance', keys: ['cash_flow.view', 'cash_flow.add', 'cash_flow.edit', 'settlement.cash_out', 'settlement.close', 'settlement.view', 'settlement.correct', 'reports.view'] },
   { area: 'admin', keys: ['users.manage', 'logs.view', 'import.run', 'settings.manage', 'data.reset'] },
   { area: 'pos', keys: ['pos.discount', 'pos.price_override', 'pos.refund', 'pos.open_dashboard'] },
@@ -39,9 +39,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   staff: [
     'dashboard.overview', 'invoices.view', 'daily_sales.view', 'products.view', 'stock.view', 'parties.view',
-    'pos.discount', 'pos.refund', 'pos.open_dashboard', 'orders.view', 'or.cycle_count',
+    'pos.discount', 'pos.refund', 'pos.open_dashboard', 'orders.view', 'or.cycle_count', 'purchases.scan',
   ],
-  cashier: ['daily_sales.view', 'pos.refund', 'pos.open_dashboard', 'orders.view', 'or.cycle_count'],
+  cashier: ['daily_sales.view', 'pos.refund', 'pos.open_dashboard', 'orders.view', 'or.cycle_count', 'purchases.scan'],
 };
 
 /** i18n key of a permission's label: 'cash_flow.edit' -> 'perm_cash_flow_edit' (description: `${key}_desc`). */

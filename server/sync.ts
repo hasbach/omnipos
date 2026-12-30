@@ -1,4 +1,5 @@
 import { publishMonitor } from './monitorSummary.js';
+import { checkMonitorInbox } from './monitorInbox.js';
 import { callRpc } from './cloudCall.js';
 import { db } from './db.js';
 import { getActiveSession } from './session.js';
@@ -1275,7 +1276,7 @@ export function startSyncEngine(options: { onPulled?: (event: Pulled) => void } 
     }
     // "Still connected" heartbeat (server/syncHealth.ts): throttled to one tiny update per 10 minutes.
     const session = getActiveSession();
-    if (!syncPaused && session && syncableTenant(session.email,session.globalId,session.localId)) { await maybeHeartbeat(session); void publishMonitor(session); }
+    if (!syncPaused && session && syncableTenant(session.email,session.globalId,session.localId)) { await maybeHeartbeat(session); void publishMonitor(session); void checkMonitorInbox(session); }
   }, SYNC_INTERVAL_MS);
   timer.unref?.();
   return timer;

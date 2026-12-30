@@ -4,6 +4,7 @@ import { writeProductFields } from './productEditFields.js';
 import { setupLbpRateAlertRoutes, refreshLbpRateBriefing } from './lbpRateAlertData.js';
 import { setupAssistantRoutes } from './assistant/routes.js';
 import { setupPurchaseScanRoutes } from './purchaseScan/routes.js';
+import { onMonitorInbox, setupMonitorInboxRoutes } from './monitorInbox.js';
 import { getLanAddresses } from "./discovery.js";
 import { db, logAction } from "./db.js";
 import { buildStatement } from "./statement.js";
@@ -403,6 +404,11 @@ export function setupRoutes(app: any, wss: any, rawBroadcast: Function, authenti
   setupCashFlowRoutes(app, authenticate, broadcast);
   setupCashAccountRoutes(app, authenticate, broadcast);
   setupPurchaseScanRoutes(app, authenticate);
+  setupMonitorInboxRoutes(app, authenticate);
+  onMonitorInbox((tenantId, event) => {
+    if (event.stock) broadcast({ type: 'PRODUCTS_UPDATED', stock: stockSnapshot(tenantId, event.stock) }, tenantId);
+    if (event.scans) rawBroadcast({ type: 'MONITOR_SCANS' }, tenantId);
+  });
   setupAssistantRoutes(app, authenticate);
   setupCommerceRoutes(app, authenticate, (tenantId,ids) =>
     broadcast({ type:'PRODUCTS_UPDATED', stock:stockSnapshot(tenantId,ids) },tenantId));

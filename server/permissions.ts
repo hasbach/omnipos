@@ -22,7 +22,7 @@ export const PERMISSION_GROUPS: { area: string; keys: string[] }[] = [
   { area: 'dashboard', keys: ['dashboard.overview'] },
   { area: 'sales', keys: ['invoices.view', 'invoices.edit', 'invoices.delete', 'invoices.refund', 'daily_sales.view', 'live_monitor.view'] },
   { area: 'inventory', keys: ['products.view', 'products.edit', 'stock.view', 'stock.adjust'] },
-  { area: 'purchasing', keys: ['purchases.view', 'purchases.edit', 'parties.view', 'parties.edit'] },
+  { area: 'purchasing', keys: ['purchases.view', 'purchases.edit', 'purchases.scan', 'parties.view', 'parties.edit'] },
   { area: 'finance', keys: ['cash_flow.view', 'cash_flow.add', 'cash_flow.edit', 'settlement.cash_out', 'settlement.close', 'settlement.view', 'settlement.correct', 'reports.view'] },
   { area: 'admin', keys: ['users.manage', 'logs.view', 'import.run', 'settings.manage', 'data.reset'] },
   { area: 'pos', keys: ['pos.discount', 'pos.price_override', 'pos.refund', 'pos.open_dashboard'] },
@@ -55,17 +55,24 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   staff: [
     'dashboard.overview', 'invoices.view', 'daily_sales.view', 'products.view', 'stock.view', 'parties.view',
-    'pos.discount', 'pos.refund', 'pos.open_dashboard', 'orders.view', 'or.cycle_count',
+    'pos.discount', 'pos.refund', 'pos.open_dashboard', 'orders.view', 'or.cycle_count', 'purchases.scan',
   ],
-  cashier: ['daily_sales.view', 'pos.refund', 'pos.open_dashboard', 'orders.view', 'or.cycle_count'],
+  cashier: ['daily_sales.view', 'pos.refund', 'pos.open_dashboard', 'orders.view', 'or.cycle_count', 'purchases.scan'],
 };
 
 // ---- storage -------------------------------------------------------------------------------------
 
-const ROLE_PERMISSIONS_VERSION = 5;
+const ROLE_PERMISSIONS_VERSION = 6;
+
+// Upsert, not INSERT OR REPLACE: the row keeps its global_id, so the cloud (which now also reads these two for
+// the online monitor) holds one row per key instead of a trail of old ones.
+function saveSetting(tenantId: number | string, key: string, value: string) {
+  db.prepare('INSERT INTO settings (tenant_id, key, value) VALUES (?, ?, ?) ON CONFLICT(tenant_id, key) DO UPDATE SET value = excluded.value').run(tenantId, key, value);
+}
 
 /**
- * v5 adds shop assistant defaults. v4 adds OmniPulse OR defaults. v3 adds per-role order defaults. v2 grants settlement history to roles that could already close or
+ * v6 adds invoice scanning on the online monitor (mirrored in the cloud: _monitor_permissions,
+ * supabase/migrations/2026-12-30a_monitor_staff.sql). v5 adds shop assistant defaults. v4 adds OmniPulse OR defaults. v3 adds per-role order defaults. v2 grants settlement history to roles that could already close or
  * correct a day. Grant each once, then stamp the version. Idempotent and
  * lazy — runs the first time a tenant's stored map is read. Tenants without a stored map use the
  * defaults (which already include the new key) and are stamped without a rewrite.
@@ -95,9 +102,10 @@ function migrateStoredMap(tenantId: number | string, map: Record<string, string[
     grantOnce(3, 'orders.');
     grantOnce(4, 'or.');
     grantOnce(5, 'assistant.');
-    db.prepare("INSERT OR REPLACE INTO settings (tenant_id, key, value) VALUES (?, 'role_permissions', ?)").run(tenantId, JSON.stringify(out));
+    grantOnce(6, 'purchases.scan');
+    saveSetting(tenantId, 'role_permissions', JSON.stringify(out));
   }
-  db.prepare("INSERT OR REPLACE INTO settings (tenant_id, key, value) VALUES (?, 'role_permissions_version', ?)").run(tenantId, String(ROLE_PERMISSIONS_VERSION));
+  saveSetting(tenantId, 'role_permissions_version', String(ROLE_PERMISSIONS_VERSION));
   return out;
 }
 
@@ -329,6 +337,9 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'POST', pattern: '/api/purchase-scan/key', need: 'settings.manage' },
   { method: 'POST', pattern: '/api/purchase-scan', need: 'purchases.edit' },
   { method: 'POST', pattern: '/api/purchase-scan/mappings', need: 'purchases.edit' },
+  { method: 'GET', pattern: '/api/monitor-scans', need: 'purchases.edit' },
+  { method: 'GET', pattern: '/api/monitor-scans/:id', need: 'purchases.edit' },
+  { method: 'POST', pattern: '/api/monitor-scans/:id/done', need: 'purchases.edit' },
   // --- purchases ---
   { method:'GET', pattern:'/api/purchase-drafts', need:'purchases.edit' },
   { method:'GET', pattern:'/api/purchase-drafts/:id', need:'purchases.edit' },
@@ -586,8 +597,8 @@ export function installPermissions(app: any, authenticate: any, broadcast: Funct
         }
         next[role] = cleanList(list);
       }
-      db.prepare("INSERT OR REPLACE INTO settings (tenant_id, key, value) VALUES (?, 'role_permissions', ?)").run(tenantId, JSON.stringify(next));
-      db.prepare("INSERT OR REPLACE INTO settings (tenant_id, key, value) VALUES (?, 'role_permissions_version', ?)").run(tenantId, String(ROLE_PERMISSIONS_VERSION));
+      saveSetting(tenantId, 'role_permissions', JSON.stringify(next));
+      saveSetting(tenantId, 'role_permissions_version', String(ROLE_PERMISSIONS_VERSION));
       logAction(tenantId, user?.id ?? 1, 'Permissions Updated', JSON.stringify(next));
       broadcast({ type: 'SETTINGS_UPDATED' }, tenantId);
       broadcast({ type: 'PERMISSIONS_UPDATED' }, tenantId);
