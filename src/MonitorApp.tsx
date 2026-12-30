@@ -189,11 +189,11 @@ function MonitorAppInner() {
     setTenant(null);
   };
 
-  if (isAuthLoading) return <div className="h-screen bg-app-bg text-white flex items-center justify-center font-mono">{t('web_loading_system', 'LOADING SYSTEM...')}</div>;
+  if (isAuthLoading) return <div className="h-screen bg-app-bg text-app-ink flex items-center justify-center font-mono">{t('web_loading_system', 'LOADING SYSTEM...')}</div>;
 
   if (!tenant) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-app-bg p-4 text-white">
+      <div className="h-screen w-screen flex items-center justify-center bg-app-bg p-4 text-app-ink">
         <motion.div 
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
