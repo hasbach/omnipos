@@ -9,7 +9,8 @@ import { loadConfig } from '../storefront/src/config.js';
 
 const require = createRequire(import.meta.url);
 const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider');
-const { HttpError } = require('builder-util-runtime');
+// The updater's own copy: npm can install another one for the build tools, whose errors the updater doesn't recognise.
+const { HttpError } = createRequire(require.resolve('electron-updater'))('builder-util-runtime');
 const read = (file: string) => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 const pkg = JSON.parse(read('package.json'));
 const [publish] = pkg.build.publish;
